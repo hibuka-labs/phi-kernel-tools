@@ -257,6 +257,13 @@ impl TypedTool for SpawnAgentTool {
                         // any degradation (avoid "fake success"), and keep the
                         // default read-only output clean.
                         let mut msg = "Agent spawned successfully".to_string();
+                        if let Some(renamed) = &echo.renamed_from {
+                            // The requested `task_name` was owned by a live
+                            // predecessor; the runtime suffixed it instead of
+                            // failing (session 20261128_ec512f7f) — tell the
+                            // parent the name it now holds.
+                            msg.push_str(&format!(" (task_name was taken; renamed to {renamed})"));
+                        }
                         if echo.recycled {
                             // The same-path predecessor was already terminal
                             // (done/closed); this spawn took over its
