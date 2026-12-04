@@ -193,7 +193,13 @@ fn resolve_isolation(
     requested: Option<IsolationSpec>,
     workspace_root: &std::path::Path,
     label: &str,
-) -> Result<(std::path::PathBuf, Option<agent_works::multi_agent::WorktreeHandle>), String> {
+) -> Result<
+    (
+        std::path::PathBuf,
+        Option<agent_works::multi_agent::WorktreeHandle>,
+    ),
+    String,
+> {
     match requested.unwrap_or(IsolationSpec::None) {
         IsolationSpec::None => Ok((workspace_root.to_path_buf(), None)),
         IsolationSpec::Worktree => {
@@ -656,7 +662,7 @@ mod isolation_tests {
     //! child a detached checkout of its own.
 
     use super::*;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     #[test]
     fn isolation_defaults_to_none_and_parses() {
@@ -683,8 +689,7 @@ mod isolation_tests {
     #[test]
     fn resolve_isolation_none_keeps_the_shared_workspace() {
         let root = PathBuf::from("/shared");
-        let (dir, handle) =
-            resolve_isolation(None, &root, "t").expect("none always resolves");
+        let (dir, handle) = resolve_isolation(None, &root, "t").expect("none always resolves");
         assert_eq!(dir, root);
         assert!(handle.is_none());
     }
@@ -743,7 +748,9 @@ mod isolation_tests {
             .pointer("/properties/isolation")
             .unwrap_or_else(|| panic!("schema must expose `isolation`: {schema}"));
         assert!(
-            serde_json::to_string(isolation).unwrap().contains("worktree"),
+            serde_json::to_string(isolation)
+                .unwrap()
+                .contains("worktree"),
             "the schema must show the legal value: {isolation}"
         );
     }
