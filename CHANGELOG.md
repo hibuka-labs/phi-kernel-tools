@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.1] - 2026-12-04
+
+### Added
+- **The spawn tool takes an isolation request.** `isolation` is a workspace
+  grant: `none` keeps the shared workspace root exactly as it was, and
+  `worktree` gives the child its own detached git checkout — its tools rebase
+  onto it, and its changes apply back at the root when it finishes.
+
+  A grant that cannot be made FAILS LOUD rather than silently sharing the
+  tree: a silent fallback would fake the isolation the parent asked for. The
+  child's working directory in the system prompt is the granted one, so the
+  path discipline is literally true for a worktree child, and the spawn echo
+  says the child is isolated and that its changes come back as a patch.
+
+### Fixed
+- **The spawn receipt notes the rename when the task name was taken.** A child
+  whose requested name was already live is auto-renamed; the receipt says so
+  instead of leaving the parent to wonder which name it got.
+
+### Changed
+- **Dependency requirements bumped.** `agent-base` 0.16.1 → 0.16.2 and
+  `agent-works` 0.17.0 → 0.17.1 — one version of each family crate in the
+  graph. The new `agent-works` carries the per-kind child tool whitelist and
+  the worktree isolation this crate's `isolation` request rides on.
+
 ## [0.17.0] - 2026-11-27
 
 ### Changed
