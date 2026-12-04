@@ -145,7 +145,10 @@ mod tests {
         assert!(required.contains(&"task_name".into()));
         assert!(required.contains(&"task".into()));
         let props = schema["properties"].as_object().unwrap();
-        assert_eq!(props.len(), 5, "schema must stay minimal: {props:?}");
+        // 6 = the 2026-09-19 face (task_name/task/fork_turns/model/tools) plus
+        // `isolation` — a deliberate knob, D 域 #19 拍板 (2026-12-02).
+        // Growing this number is a decision: update it on purpose.
+        assert_eq!(props.len(), 6, "schema must stay minimal: {props:?}");
         assert!(props.contains_key("task"));
         assert!(props.contains_key("task_name"));
         assert!(props.contains_key("fork_turns"));
@@ -153,6 +156,9 @@ mod tests {
         // tools: the capability request (design 2026-09-19 T7) — enum-bound
         // to the six snake_case values, no free-form strings.
         assert!(props.contains_key("tools"));
+        // isolation: the workspace grant (design D 域 #19) — enum-bound to
+        // none/worktree; the legacy default is the shared tree.
+        assert!(props.contains_key("isolation"));
         // Removed fields must stay out of the schema.
         assert!(!props.contains_key("system_prompt"));
         assert!(!props.contains_key("message"));
@@ -431,6 +437,7 @@ mod tests {
                     fork_turns: None,
                     model: None,
                     tools: None,
+                    isolation: None,
                 },
                 &ctx,
             )
@@ -486,6 +493,7 @@ mod tests {
             fork_turns: None,
             model: None,
             tools: None,
+            isolation: None,
         };
 
         t.call_typed(mk("first"), &ctx)

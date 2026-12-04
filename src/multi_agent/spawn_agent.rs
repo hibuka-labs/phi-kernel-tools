@@ -90,6 +90,12 @@ Request \"write\" only when the task must edit files or run\n\
 commands; use a preset name (researcher/coder/reviewer/tester)\n\
 for its standard persona. In ask mode every sub-agent write is\n\
 confirmed by the user (the popup names the sub-agent).\n\
+Set `isolation` to \"worktree\" when parallel sub-agents would\n\
+touch the same files: each then works in its own detached git\n\
+checkout and its changes apply back to the main checkout when\n\
+it finishes (conflicts are reported, never merged). Omit\n\
+`isolation` for read-only research and for tasks that must see\n\
+the live working tree.\n\
 Its report is not shown to the user — relay what matters.\n\
 Omit `model` unless the user explicitly asked for a different one.";
 
@@ -157,6 +163,45 @@ pub struct SpawnAgentArgs {
     /// In ask mode every sub-agent write pops up for user confirmation.
     #[serde(default)]
     pub tools: Option<ToolsSpec>,
+    /// Workspace isolation (design D 域 #19): omit (or "none") for the shared
+    /// working tree; "worktree" runs the sub-agent in a detached git worktree
+    /// of its own and its changes are applied back to the main checkout when
+    /// it finishes (conflicts are reported, never force-merged). Use it when
+    /// parallel sub-agents would touch the same files.
+    #[serde(default)]
+    pub isolation: Option<IsolationSpec>,
+}
+
+/// Legal values for the `isolation` parameter (schema enum constraint).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IsolationSpec {
+    /// The shared working tree (default when `isolation` is omitted).
+    None,
+    /// A detached git worktree of the checkout, created for this child and
+    /// removed when it finishes.
+    Worktree,
+}
+
+/// Resolve the isolation request against the tool's workspace (design
+/// D 域 #19): `none` keeps the shared workspace root byte-for-byte (the
+/// legacy path); `worktree` grants a detached checkout of the git root, and
+/// a grant that cannot be made FAILS LOUD — silently sharing the tree would
+/// fake the isolation the parent asked for. The handle's `Drop` is the
+/// teardown (it rides the child loop, see agent-works' worktree module).
+fn resolve_isolation(
+    requested: Option<IsolationSpec>,
+    workspace_root: &std::path::Path,
+    label: &str,
+) -> Result<(std::path::PathBuf, Option<agent_works::multi_agent::WorktreeHandle>), String> {
+    match requested.unwrap_or(IsolationSpec::None) {
+        IsolationSpec::None => Ok((workspace_root.to_path_buf(), None)),
+        IsolationSpec::Worktree => {
+            let handle = agent_works::multi_agent::WorktreeHandle::create(workspace_root, label)?;
+            let dir = handle.worktree_dir().to_path_buf();
+            Ok((dir, Some(handle)))
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -200,13 +245,35 @@ impl TypedTool for SpawnAgentTool {
         // The task doubles as the message sent to the child after spawn.
         let message = args.task.clone();
 
+        // D 域 #19: the isolation grant — `worktree` runs the child in its own
+        // detached checkout (its tools rebase onto it, its diff applies back at
+        // wrap-up); a create failure is loud, never a silent fallback to the
+        // shared tree.
+        let (working_dir, worktree) =
+            match resolve_isolation(args.isolation, &self.workspace_root, &args.task_name) {
+                Ok(resolved) => resolved,
+                Err(why) => {
+                    return Ok(SpawnAgentOutput {
+                        agent_path: String::new(),
+                        message: format!("Failed to spawn agent: {why}"),
+                    });
+                }
+            };
+
         // Static role prompt + path discipline (see CHILD_SYSTEM_PROMPT),
         // with the concrete working directory as a plain fact — no LLM call
-        // on the spawn path.
-        let system_prompt = format!(
+        // on the spawn path. For a worktree child that directory is its own
+        // checkout and the rebase makes the path discipline literally true.
+        let mut system_prompt = format!(
             "{CHILD_SYSTEM_PROMPT}\n\nWorking directory: {}",
-            self.workspace_root.display()
+            working_dir.display()
         );
+        if worktree.is_some() {
+            system_prompt.push_str(
+                "\nThis working directory is your own isolated checkout: your file \
+                 changes stay here and are collected for the parent when you finish.",
+            );
+        }
 
         // Non-LLM knob: permission comes from configuration
         // (ChildPermissionMode), not from the model. Depth is structurally
@@ -227,6 +294,7 @@ impl TypedTool for SpawnAgentTool {
             .map(|t| t.capability())
             .unwrap_or(ChildToolCapability::ReadOnly);
         let capability = Some(requested);
+        let isolated = worktree.is_some();
 
         match self
             .runtime
@@ -238,6 +306,7 @@ impl TypedTool for SpawnAgentTool {
                 args.model,
                 capability,
                 &ctx.session_id,
+                worktree,
             )
             .await
         {
@@ -283,6 +352,15 @@ impl TypedTool for SpawnAgentTool {
                                 requested.label(),
                                 registered.join(", ")
                             ));
+                        }
+                        if isolated {
+                            // Never a silent isolation: the parent must know
+                            // the child works in its own checkout (and that
+                            // its changes come back as a patch).
+                            msg.push_str(
+                                " (isolated in a detached git worktree; \
+                                 changes apply back at completion)",
+                            );
                         }
                         Ok(SpawnAgentOutput {
                             agent_path: echo.agent_path,
@@ -567,5 +645,135 @@ mod tools_spec_tests {
             DESCRIPTION.contains("preset"),
             "description must mention preset names"
         );
+    }
+}
+
+#[cfg(test)]
+mod isolation_tests {
+    //! D 域 #19: the `isolation` argument (design
+    //! `notes/competitor-improve/D-multi-agent.md` §3.1, claurst's form).
+    //! Default `none` is the byte-for-byte legacy path; `worktree` gives the
+    //! child a detached checkout of its own.
+
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn isolation_defaults_to_none_and_parses() {
+        let json = r#"{"task_name":"n","task":"t"}"#;
+        let args: SpawnAgentArgs = serde_json::from_str(json).unwrap();
+        assert!(args.isolation.is_none(), "omitting = shared tree (default)");
+
+        let json = r#"{"task_name":"n","task":"t","isolation":"worktree"}"#;
+        let args: SpawnAgentArgs = serde_json::from_str(json).unwrap();
+        assert_eq!(args.isolation, Some(IsolationSpec::Worktree));
+    }
+
+    #[test]
+    fn illegal_isolation_value_is_an_error() {
+        let json = r#"{"task_name":"n","task":"t","isolation":"sandbox"}"#;
+        assert!(serde_json::from_str::<SpawnAgentArgs>(json).is_err());
+    }
+
+    /// Value: protects=默认 none 行为不变 — the shared-tree path must resolve
+    /// to exactly the tool's workspace root with no handle, byte-for-byte the
+    /// pre-feature behaviour. fails_when=the none path starts creating or
+    /// rebasing anything. why_new=the no-regression bar is the first
+    /// acceptance (design §4). seam=none.
+    #[test]
+    fn resolve_isolation_none_keeps_the_shared_workspace() {
+        let root = PathBuf::from("/shared");
+        let (dir, handle) =
+            resolve_isolation(None, &root, "t").expect("none always resolves");
+        assert_eq!(dir, root);
+        assert!(handle.is_none());
+    }
+
+    /// Value: protects=the isolation grant itself — `worktree` must produce a
+    /// real detached checkout distinct from the workspace, and outside a git
+    /// checkout it must FAIL LOUD (silently sharing the tree would fake the
+    /// isolation the parent asked for). fails_when=the worktree is not
+    /// detached, or a create failure degrades to the shared tree.
+    /// why_new=the grant policy is the feature. seam=real git.
+    #[test]
+    fn resolve_isolation_worktree_creates_a_detached_checkout() {
+        let repo = git_repo();
+        let (dir, handle) =
+            resolve_isolation(Some(IsolationSpec::Worktree), repo.path(), "t").expect("create");
+        let handle = handle.expect("worktree must carry a handle");
+        assert_ne!(dir, repo.path().to_path_buf());
+        assert_eq!(dir, handle.worktree_dir().to_path_buf());
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["rev-parse", "--abbrev-ref", "HEAD"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout).trim(),
+            "HEAD",
+            "claurst's form is a DETACHED worktree"
+        );
+        drop(handle);
+
+        let plain = tempfile::TempDir::new().unwrap();
+        let err =
+            resolve_isolation(Some(IsolationSpec::Worktree), plain.path(), "t").expect_err("loud");
+        assert!(err.contains("git checkout"), "{err}");
+    }
+
+    /// Value: protects=the LLM's route into the feature — the description and
+    /// schema must say when `isolation` is the right call and what it costs,
+    /// or the model either never uses it or fakes it with `cd`.
+    /// fails_when=the guidance is dropped. why_new=the knob is model-facing.
+    /// seam=description text; no_claim=that the model obeys.
+    #[test]
+    fn description_and_schema_guide_the_isolation_choice() {
+        assert!(
+            DESCRIPTION.contains("isolation"),
+            "the description must introduce the knob: {DESCRIPTION}"
+        );
+        assert!(
+            DESCRIPTION.contains("worktree"),
+            "and name its one legal value: {DESCRIPTION}"
+        );
+        let schema = schemars::schema_for!(SpawnAgentArgs);
+        let schema = serde_json::to_value(&schema).unwrap();
+        let isolation = schema
+            .pointer("/properties/isolation")
+            .unwrap_or_else(|| panic!("schema must expose `isolation`: {schema}"));
+        assert!(
+            serde_json::to_string(isolation).unwrap().contains("worktree"),
+            "the schema must show the legal value: {isolation}"
+        );
+    }
+
+    /// Minimal real-git fixture (one commit on `main`).
+    fn git_repo() -> tempfile::TempDir {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(tmp.path())
+                .args([
+                    "-c",
+                    "user.name=phimint-test",
+                    "-c",
+                    "user.email=phimint@test.invalid",
+                ])
+                .args(args)
+                .output()
+                .expect("git must run");
+            assert!(
+                out.status.success(),
+                "git {args:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        git(&["init", "-q", "-b", "main"]);
+        std::fs::write(tmp.path().join("file.txt"), "base\n").unwrap();
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "base"]);
+        tmp
     }
 }
