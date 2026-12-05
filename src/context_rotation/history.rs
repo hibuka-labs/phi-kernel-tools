@@ -561,7 +561,17 @@ impl HistoryStore {
 /// Maximum size for thread hint injection (4 KB).
 const THREAD_HINT_MAX_BYTES: usize = 4096;
 
-/// Read the thread hint from notes, if it exists and is within size limit.
+/// Appended when an oversized thread hint is truncated (counted inside
+/// [`THREAD_HINT_MAX_BYTES`]).
+const THREAD_HINT_TRUNCATION_MARKER: &str = "\n…[thread hint truncated]";
+
+/// Read the thread hint from notes, if it exists.
+///
+/// Oversized hints are truncated to fit — head kept, [`THREAD_HINT_TRUNCATION_MARKER`]
+/// appended — never dropped: the hint is the fresh window's only handoff,
+/// so losing it whole starts the next window blind (session
+/// 20261204_99d7712c: a >4 KB hint was skipped and window 3 opened with no
+/// handoff at all).
 ///
 /// Path: `~/.phimint/notes/<session_id>/<agent_name>/thread_hint.md`
 pub fn read_thread_hint(base_dir: &Path, session_id: &str, agent_name: &str) -> Option<String> {
@@ -572,16 +582,27 @@ pub fn read_thread_hint(base_dir: &Path, session_id: &str, agent_name: &str) -> 
         .join("thread_hint.md");
 
     let content = fs::read_to_string(&path).ok()?;
-    if content.len() > THREAD_HINT_MAX_BYTES {
-        tracing::warn!(
-            path = %path.display(),
-            size = content.len(),
-            max = THREAD_HINT_MAX_BYTES,
-            "thread hint exceeds size limit, skipping"
-        );
-        return None;
+    if content.len() <= THREAD_HINT_MAX_BYTES {
+        return Some(content);
     }
-    Some(content)
+    // Truncate on a char boundary: the cap counts bytes but the content is
+    // UTF-8, and slicing mid-character would panic.
+    let mut cut = THREAD_HINT_MAX_BYTES - THREAD_HINT_TRUNCATION_MARKER.len();
+    while cut > 0 && !content.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    tracing::warn!(
+        path = %path.display(),
+        size = content.len(),
+        max = THREAD_HINT_MAX_BYTES,
+        kept = cut,
+        "thread hint exceeds size limit, truncating"
+    );
+    Some(format!(
+        "{}{}",
+        &content[..cut],
+        THREAD_HINT_TRUNCATION_MARKER
+    ))
 }
 
 #[cfg(test)]

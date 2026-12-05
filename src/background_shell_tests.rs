@@ -304,3 +304,32 @@ async fn task_output_over_cap_spills_full_status_json() {
         calls[0].body
     );
 }
+
+/// protects: D3 (tool-adjustment-design §2.3, 2026-12-05) — `wait` is a pty
+/// primitive; a non-pty background command refuses it and names the two
+/// better channels (exit notification, spill + `read_file`) instead of
+/// blocking the turn. fails_when=the refusal disappears (a blocking wait
+/// returns or is silently ignored). why_new=the cut is new.
+/// seam=task_output call; no_claim=about pty tasks (wait still works there).
+#[tokio::test]
+async fn wait_is_refused_on_a_non_pty_task() {
+    let (reg, token) = setup(4);
+    let id = reg.register("sleep 99", None, token, None, 0).unwrap();
+    let tool = TaskOutputTool::new(reg);
+    let out = tool
+        .call(
+            &json!({"task_id": id, "wait": true}),
+            &ToolContext::for_test(),
+        )
+        .await
+        .unwrap();
+    let text = content_text(&out);
+    assert!(
+        text.contains("`wait` is only for a pty session"),
+        "the refusal must say what wait is for:\n{text:.300}"
+    );
+    assert!(
+        text.contains("read_file"),
+        "the better channel must be named:\n{text:.300}"
+    );
+}

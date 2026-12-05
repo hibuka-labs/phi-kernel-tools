@@ -71,8 +71,8 @@ impl Tool for HistoryTool {
         - `read` — one message in full. Summaries are previews; this is the text.\n\
         - `search` — where a phrase appears across the archive.\n\n\
         Do NOT use it to write — this is the past and it is read-only. Notes you are carrying \
-        forward go in `notes_write_file`. Do NOT use it to find something in the working tree: \
-        that is `search_content`/`read_file`, and reading the archive to find a source file is \
+        forward go in `notes_write`. Do NOT use it to find something in the working tree: \
+        that is `search`/`read_file`, and reading the archive to find a source file is \
         the wrong half of the record.\n\n\
         An archived window is not a transcript of the present: it stops where the window ended. \
         And `list_items` returns previews — a preview tells you a message exists, not what it \

@@ -145,15 +145,35 @@ fn read_thread_hint_returns_none_when_missing() {
 }
 
 #[test]
-fn read_thread_hint_skips_oversized() {
+fn read_thread_hint_truncates_oversized() {
     let tmp = TempDir::new().unwrap();
     let hint_dir = tmp.path().join("notes").join("s1").join("agent");
     fs::create_dir_all(&hint_dir).unwrap();
     // Write 5KB (exceeds 4KB limit)
     fs::write(hint_dir.join("thread_hint.md"), "x".repeat(5000)).unwrap();
 
-    let hint = read_thread_hint(tmp.path(), "s1", "agent");
-    assert!(hint.is_none());
+    // An oversized hint must never be dropped — the next window's handoff
+    // depends on it. It comes back capped, head kept, loss marked.
+    let hint = read_thread_hint(tmp.path(), "s1", "agent")
+        .expect("oversized hint must be truncated, not dropped");
+    assert!(hint.len() <= THREAD_HINT_MAX_BYTES);
+    assert!(hint.starts_with(&"x".repeat(100)));
+    assert!(hint.ends_with(THREAD_HINT_TRUNCATION_MARKER));
+}
+
+#[test]
+fn read_thread_hint_truncation_is_char_safe() {
+    let tmp = TempDir::new().unwrap();
+    let hint_dir = tmp.path().join("notes").join("s1").join("agent");
+    fs::create_dir_all(&hint_dir).unwrap();
+    // 3-byte CJK chars: the byte cut lands mid-character; truncation must
+    // round down to a char boundary instead of panicking.
+    fs::write(hint_dir.join("thread_hint.md"), "中".repeat(3000)).unwrap();
+
+    let hint = read_thread_hint(tmp.path(), "s1", "agent").unwrap();
+    assert!(hint.len() <= THREAD_HINT_MAX_BYTES);
+    assert!(hint.starts_with(&"中".repeat(100)));
+    assert!(hint.ends_with(THREAD_HINT_TRUNCATION_MARKER));
 }
 
 #[test]
@@ -167,8 +187,10 @@ fn read_thread_hint_accepts_exactly_4kb() {
     )
     .unwrap();
 
-    let hint = read_thread_hint(tmp.path(), "s1", "agent");
-    assert!(hint.is_some());
+    let hint = read_thread_hint(tmp.path(), "s1", "agent").unwrap();
+    // At the cap: byte-identical passthrough, no truncation marker.
+    assert_eq!(hint, "x".repeat(THREAD_HINT_MAX_BYTES));
+    assert!(!hint.contains(THREAD_HINT_TRUNCATION_MARKER));
 }
 
 // ── list_items tests ──

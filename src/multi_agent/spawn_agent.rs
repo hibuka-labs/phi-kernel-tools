@@ -78,10 +78,10 @@ Handing over your own hypothesis tends to get that hypothesis\n\
 confirmed back — say what you suspect and what would falsify it.\n\
 Do NOT write a long detailed brief — extra prose only inflates this\n\
 tool call, which is its main truncation failure mode.\n\
-Give it a short unique name in `task_name` — a label like\n\
+Optionally give it a short unique name in `task_name` — a label like\n\
 `runbook-rules`, NOT the task itself. The work goes in `task`:\n\
-`task_name` names the agent, `task` is what it does. Mixing them up\n\
-fails the call outright, with nothing done.\n\
+`task_name` names the agent, `task` is what it does. Omit `task_name`\n\
+and a short name is derived from `task` automatically.\n\
 Spawning does not block you: keep working and check on it later with\n\
 `list_agents` (status, elapsed time, tool calls). A sub-agent runs until\n\
 its report is ready; if one looks stuck, `close_agent` stops it.\n\
@@ -132,12 +132,49 @@ impl ToolsSpec {
     }
 }
 
+/// Derive a `task_name` when the caller omits it (design §2.3 — a required
+/// name was a known failure source): a short slug of the task's leading
+/// words — lowercase ASCII alphanumerics joined by hyphens, capped so a
+/// whole sentence never becomes the label. A task with no ASCII alphanumerics
+/// (e.g. pure CJK) slugs to nothing and falls back to `task`; uniqueness is
+/// the runtime's problem anyway (it suffixes collisions, see
+/// `SpawnEcho::renamed_from`).
+fn derive_task_name(task: &str) -> String {
+    let mut slug = String::new();
+    for word in task.split_whitespace() {
+        if !slug.is_empty() {
+            slug.push('-');
+        }
+        for c in word.chars() {
+            if c.is_ascii_alphanumeric() {
+                slug.push(c.to_ascii_lowercase());
+            } else if !slug.ends_with('-') {
+                slug.push('-');
+            }
+        }
+        if slug.len() >= 24 {
+            break;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        return "task".to_string();
+    }
+    slug.chars()
+        .take(32)
+        .collect::<String>()
+        .trim_end_matches('-')
+        .to_string()
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub struct SpawnAgentArgs {
-    /// Label for this sub-agent (used in the agent path) — a short handle like
-    /// `runbook-rules`. NOT the task: the work belongs in `task`. This names
-    /// the agent, it does not say what the agent does.
-    pub task_name: String,
+    /// Optional label for this sub-agent (used in the agent path) — a short
+    /// handle like `runbook-rules`. NOT the task: the work belongs in `task`.
+    /// This names the agent, it does not say what the agent does. When
+    /// omitted, a short name is derived from `task` automatically.
+    #[serde(default)]
+    pub task_name: Option<String>,
     /// What you want the sub-agent to do — SHORT, 3-5 sentences: the goal,
     /// the full paths of anything to analyze, the scope, and what the
     /// report should focus on. The sub-agent starts with NO context of
@@ -251,12 +288,20 @@ impl TypedTool for SpawnAgentTool {
         // The task doubles as the message sent to the child after spawn.
         let message = args.task.clone();
 
+        // `task_name` is optional on the wire: when omitted, derive a short
+        // label from the task (design §2.3) — a missing name must not fail
+        // the call.
+        let task_name = args
+            .task_name
+            .clone()
+            .unwrap_or_else(|| derive_task_name(&args.task));
+
         // D 域 #19: the isolation grant — `worktree` runs the child in its own
         // detached checkout (its tools rebase onto it, its diff applies back at
         // wrap-up); a create failure is loud, never a silent fallback to the
         // shared tree.
         let (working_dir, worktree) =
-            match resolve_isolation(args.isolation, &self.workspace_root, &args.task_name) {
+            match resolve_isolation(args.isolation, &self.workspace_root, &task_name) {
                 Ok(resolved) => resolved,
                 Err(why) => {
                     return Ok(SpawnAgentOutput {
@@ -305,7 +350,7 @@ impl TypedTool for SpawnAgentTool {
         match self
             .runtime
             .spawn_child_with_history(
-                &args.task_name,
+                &task_name,
                 system_prompt,
                 full_permission,
                 fork_turns,
@@ -423,7 +468,7 @@ mod spawn_prompt_guard_tests {
     //! against its (parent-inherited) working directory and rationalized the
     //! mismatch instead of re-checking.
 
-    use super::{CHILD_SYSTEM_PROMPT, DESCRIPTION};
+    use super::{CHILD_SYSTEM_PROMPT, DESCRIPTION, SpawnAgentArgs, derive_task_name};
 
     #[test]
     fn child_prompt_states_autonomy_and_deliverable() {
@@ -556,10 +601,13 @@ mod spawn_prompt_guard_tests {
     /// `task` is the work, and the names invite the opposite reading. Session
     /// 20261115_08a9ccae put the whole brief in `task_name` and the call died
     /// with "missing field `task`", twice, before it got it right.
-    /// fails_when=the description stops saying which field is which.
-    /// why_new=it only said "give it a short unique name", which reads as "name
-    /// the task". seam=description + schema field doc; no_claim=that the field
-    /// name is a good one — renaming it is the better fix and is still open.
+    /// fails_when=the description stops saying which field is which, or claims
+    /// a missing `task_name` fails the call — it is optional now and a name is
+    /// derived from `task` (design §2.3).
+    /// why_new=the old wording ("Give it a short unique name", "Mixing them up
+    /// fails the call outright") read as required; the field is optional.
+    /// seam=description + schema field doc; no_claim=that the field name is a
+    /// good one — renaming it is the better fix and is still open.
     #[test]
     fn description_separates_the_label_from_the_work() {
         assert!(
@@ -571,9 +619,50 @@ mod spawn_prompt_guard_tests {
             "and must say where the work goes"
         );
         assert!(
-            DESCRIPTION.contains("fails the call outright"),
-            "the cost of mixing them up must be named, or it reads as a hint"
+            DESCRIPTION.contains("derived from `task`"),
+            "the description must say what happens when task_name is omitted: {DESCRIPTION}"
         );
+        assert!(
+            !DESCRIPTION.contains("fails the call outright"),
+            "a missing task_name must not be described as a hard failure — it is \
+             optional now: {DESCRIPTION}"
+        );
+    }
+
+    /// Value: protects=the auto-derivation — omitting `task_name` must parse
+    /// (serde default) and produce a short slug of the task's leading words,
+    /// with a `task` fallback when nothing ASCII survives. fails_when=a
+    /// missing task_name becomes an error again or derivation yields an empty
+    /// name. seam=runtime + serde; no_claim=that the slug is pretty.
+    #[test]
+    fn task_name_is_optional_and_derives_from_task() {
+        let args: SpawnAgentArgs = serde_json::from_str(r#"{"task":"Audit the repo map"}"#)
+            .expect("omitting task_name must deserialize");
+        assert_eq!(args.task_name, None);
+
+        assert_eq!(
+            derive_task_name("Audit the repo map"),
+            "audit-the-repo-map",
+            "leading words, lowercased, hyphen-joined"
+        );
+        assert_eq!(derive_task_name("FIX THE BUG"), "fix-the-bug");
+        assert_eq!(
+            derive_task_name("审计仓库地图"),
+            "task",
+            "a task with no ASCII alphanumerics falls back to `task`"
+        );
+        assert_eq!(derive_task_name("   "), "task", "blank falls back too");
+
+        let capped = derive_task_name("one two three four five six seven eight nine ten");
+        assert!(
+            capped.len() <= 32 && !capped.is_empty() && !capped.ends_with('-'),
+            "the slug stays capped and clean: {capped}"
+        );
+
+        // An explicit name still wins over derivation.
+        let args: SpawnAgentArgs =
+            serde_json::from_str(r#"{"task_name":"runbook-rules","task":"t"}"#).unwrap();
+        assert_eq!(args.task_name.as_deref(), Some("runbook-rules"));
     }
 }
 

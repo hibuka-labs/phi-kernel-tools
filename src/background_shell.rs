@@ -744,8 +744,9 @@ impl Tool for TaskOutputTool {
     }
 
     fn description(&self) -> &'static str {
-        "Check or wait for a background SHELL task's result. Use `wait: true` to block until completion.\n\
+        "Check or wait for a background SHELL task's result. Use `wait: true` to block until completion — PTY sessions only.\n\
          For a PTY task (execute_command with pty: true) the stdout field is the live terminal screen.\n\
+         `wait` is refused on a non-pty background command: those report on exit (the notification wakes you) and their full output waits on disk for `read_file` — polling or blocking here just burns turns.\n\
          When the task is blocked on an interactive prompt the call returns a `[waiting for input]` block early instead of waiting — answer it with task_input.\n\
          Scope guard (session 20260919_f65b754c: 12 wasted polls): this only\n\
          accepts `bg_*` ids returned by `execute_command` with `background: true`.\n\
@@ -764,7 +765,7 @@ impl Tool for TaskOutputTool {
                 },
                 "wait": {
                     "type": "boolean",
-                    "description": "If true, blocks until the task completes. If false, returns current state immediately.",
+                    "description": "If true, blocks until the task completes. PTY sessions only — refused on a non-pty background command (it notifies on exit instead). If false, returns current state immediately.",
                     "default": false
                 },
                 "timeout_ms": {
@@ -809,6 +810,21 @@ impl Tool for TaskOutputTool {
         let should_wait = args.get("wait").and_then(Value::as_bool).unwrap_or(false);
 
         if should_wait {
+            // D3 (tool-adjustment-design §2.3, 2026-12-05): `wait` is a pty
+            // primitive. A non-pty background command has two better
+            // channels — the exit notification wakes the turn, and the spill
+            // waits on disk for `read_file` — so blocking here is refused,
+            // not silently ignored.
+            if let Some(snap) = self.registry.snapshot(&task_id)
+                && !snap.pty
+            {
+                return Ok(vec![Content::text(format!(
+                    "[Error]: `wait` is only for a pty session (execute_command with pty: true). \
+                     `{task_id}` is a background command — it reports on exit and its full \
+                     output is on disk for `read_file`. Read the current state instead: call \
+                     again with wait omitted."
+                ))]);
+            }
             let timeout_ms = args
                 .get("timeout_ms")
                 .and_then(Value::as_u64)

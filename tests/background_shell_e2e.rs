@@ -36,11 +36,26 @@ fn parse_json(text: &str) -> Value {
     serde_json::from_str(text).expect("response should be valid JSON")
 }
 
+/// D3 (tool-adjustment-design §2.3, 2026-12-05): the tool-level `wait` is
+/// pty-only, so tests that mean "block until done" sync at the registry and
+/// read plainly — the same two channels the product hands the model (exit
+/// notification + on-disk result), minus the engine loop.
+async fn read_after(
+    reg: &BackgroundTaskRegistry,
+    out: &TaskOutputTool,
+    tid: &str,
+) -> Vec<agent_base::Content> {
+    let _ = reg
+        .wait_input_or_terminal(tid, Duration::from_secs(15))
+        .await;
+    out.call(&json!({"task_id": tid}), &ctx()).await.unwrap()
+}
+
 // ── Test 1: background + foreground concurrent ─────────────────────
 
 #[tokio::test]
 async fn background_and_foreground_both_succeed() {
-    let (_reg, shell, out, _cancel) = setup(4, 10_000);
+    let (reg, shell, out, _cancel) = setup(4, 10_000);
 
     // Start background command
     let bg_result = shell
@@ -67,13 +82,7 @@ async fn background_and_foreground_both_succeed() {
     );
 
     // Wait for bg to finish
-    let done_text = out
-        .call(
-            &json!({"task_id": &tid, "wait": true, "timeout_ms": 5000}),
-            &ctx(),
-        )
-        .await
-        .unwrap();
+    let done_text = read_after(&reg, &out, &tid).await;
     let done_json = parse_json(&content_text(&done_text));
     assert_eq!(done_json["status"], "done");
     assert_eq!(done_json["exit_code"], 0);
@@ -89,7 +98,7 @@ async fn background_and_foreground_both_succeed() {
 async fn background_task_times_out() {
     // Explicit per-call fuse: background jobs default to indefinite
     // (daemon-style), so the test must arm its own short timeout.
-    let (_reg, shell, out, _cancel) = setup(4, 200);
+    let (reg, shell, out, _cancel) = setup(4, 200);
 
     let bg_result = shell
         .call(
@@ -102,13 +111,7 @@ async fn background_task_times_out() {
     let tid = bg_json["task_id"].as_str().unwrap().to_string();
 
     // Wait for the timeout to fire
-    let snap_text = out
-        .call(
-            &json!({"task_id": &tid, "wait": true, "timeout_ms": 5000}),
-            &ctx(),
-        )
-        .await
-        .unwrap();
+    let snap_text = read_after(&reg, &out, &tid).await;
     let snap_json = parse_json(&content_text(&snap_text));
     assert_eq!(
         snap_json["status"],
@@ -163,7 +166,7 @@ async fn cancel_kills_background_process_group() {
 
 #[tokio::test]
 async fn wait_on_completed_task_returns_immediately() {
-    let (_reg, shell, out, _cancel) = setup(4, 10_000);
+    let (reg, shell, out, _cancel) = setup(4, 10_000);
 
     // Start a quick command
     let bg_result = shell
@@ -179,25 +182,13 @@ async fn wait_on_completed_task_returns_immediately() {
         .to_string();
 
     // Wait for it to finish
-    let done_text = out
-        .call(
-            &json!({"task_id": &tid, "wait": true, "timeout_ms": 5000}),
-            &ctx(),
-        )
-        .await
-        .unwrap();
+    let done_text = read_after(&reg, &out, &tid).await;
     let done_json = parse_json(&content_text(&done_text));
     assert_eq!(done_json["status"], "done");
 
     // Second wait should return immediately (already done)
     let start = std::time::Instant::now();
-    let again_text = out
-        .call(
-            &json!({"task_id": &tid, "wait": true, "timeout_ms": 5000}),
-            &ctx(),
-        )
-        .await
-        .unwrap();
+    let again_text = read_after(&reg, &out, &tid).await;
     let elapsed = start.elapsed();
     let again_json = parse_json(&content_text(&again_text));
     assert_eq!(again_json["status"], "done");
@@ -258,16 +249,10 @@ async fn gced_task_returns_not_found() {
         .unwrap()
         .to_string();
 
-    let done_text = out
-        .call(
-            &json!({"task_id": &tid, "wait": true, "timeout_ms": 5000}),
-            &ctx(),
-        )
-        .await
-        .unwrap();
+    let done_text = read_after(&reg, &out, &tid).await;
     assert!(content_text(&done_text).contains("\"done\""));
 
-    // Force GC with 0 TTL (consumed by the wait:true above → swept).
+    // Force GC with 0 TTL (consumed by the terminal read above → swept).
     reg.gc(Duration::ZERO);
 
     // Query should return not_found
@@ -406,7 +391,7 @@ async fn bad_working_dir_sets_error_status() {
 
 #[tokio::test]
 async fn background_output_is_captured() {
-    let (_reg, shell, out, _cancel) = setup(4, 10_000);
+    let (reg, shell, out, _cancel) = setup(4, 10_000);
 
     let bg_result = shell
         .call(
@@ -420,13 +405,7 @@ async fn background_output_is_captured() {
         .unwrap()
         .to_string();
 
-    let done_text = out
-        .call(
-            &json!({"task_id": &tid, "wait": true, "timeout_ms": 5000}),
-            &ctx(),
-        )
-        .await
-        .unwrap();
+    let done_text = read_after(&reg, &out, &tid).await;
     let done_json = parse_json(&content_text(&done_text));
     assert_eq!(done_json["status"], "done");
     let stdout = done_json["stdout"].as_str().unwrap();
@@ -447,7 +426,7 @@ async fn background_output_is_captured() {
 
 #[tokio::test]
 async fn bg_capture_survives_invalid_utf8_midstream() {
-    let (_reg, shell, out, _cancel) = setup(4, 10_000);
+    let (reg, shell, out, _cancel) = setup(4, 10_000);
 
     let bg_result = shell
         .call(
@@ -461,13 +440,7 @@ async fn bg_capture_survives_invalid_utf8_midstream() {
         .unwrap()
         .to_string();
 
-    let done_text = out
-        .call(
-            &json!({"task_id": &tid, "wait": true, "timeout_ms": 5000}),
-            &ctx(),
-        )
-        .await
-        .unwrap();
+    let done_text = read_after(&reg, &out, &tid).await;
     let done_json = parse_json(&content_text(&done_text));
     assert_eq!(
         done_json["status"],

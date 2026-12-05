@@ -125,10 +125,12 @@ fn test_check_overlaps_no_overlap() {
         Edit {
             old_text: "line1".to_string(),
             new_text: "LINE1".to_string(),
+            replace_all: false,
         },
         Edit {
             old_text: "line3".to_string(),
             new_text: "LINE3".to_string(),
+            replace_all: false,
         },
     ];
     assert!(check_overlaps(content, &edits).is_ok());
@@ -141,10 +143,12 @@ fn test_check_overlaps_detected() {
         Edit {
             old_text: "hello world".to_string(),
             new_text: "hi earth".to_string(),
+            replace_all: false,
         },
         Edit {
             old_text: "world".to_string(),
             new_text: "earth".to_string(),
+            replace_all: false,
         },
     ];
     let err = check_overlaps(content, &edits).unwrap_err();
@@ -161,6 +165,7 @@ fn test_find_and_replace_exact() {
         &Edit {
             old_text: "world".to_string(),
             new_text: "earth".to_string(),
+            replace_all: false,
         },
         0,
     )
@@ -176,6 +181,7 @@ fn test_find_and_replace_not_unique() {
         &Edit {
             old_text: "foo".to_string(),
             new_text: "baz".to_string(),
+            replace_all: false,
         },
         0,
     )
@@ -191,6 +197,7 @@ fn test_find_and_replace_not_found() {
         &Edit {
             old_text: "xyz".to_string(),
             new_text: "abc".to_string(),
+            replace_all: false,
         },
         0,
     )
@@ -207,6 +214,7 @@ fn test_find_and_replace_ambiguity_after_prior_edits() {
         &Edit {
             old_text: "foo".to_string(),
             new_text: "baz".to_string(),
+            replace_all: false,
         },
         0,
     )
@@ -224,6 +232,7 @@ fn test_find_and_replace_rstrip_single() {
         &Edit {
             old_text: "world \n".to_string(),
             new_text: "earth".to_string(),
+            replace_all: false,
         },
         0,
     )
@@ -239,6 +248,7 @@ fn test_find_and_replace_rstrip_multiple() {
         &Edit {
             old_text: "world \n".to_string(),
             new_text: "earth".to_string(),
+            replace_all: false,
         },
         0,
     )
@@ -255,6 +265,7 @@ fn test_find_and_replace_trim_single() {
         &Edit {
             old_text: "   world  ".to_string(),
             new_text: "earth".to_string(),
+            replace_all: false,
         },
         0,
     )
@@ -270,6 +281,7 @@ fn test_find_and_replace_trim_multiple() {
         &Edit {
             old_text: "   world  ".to_string(),
             new_text: "earth".to_string(),
+            replace_all: false,
         },
         0,
     )
@@ -512,9 +524,178 @@ fn test_level2_rstrip_fallback() {
         &Edit {
             old_text: "hello   ".to_string(),
             new_text: "hi".to_string(),
+            replace_all: false,
         },
         0,
     )
     .unwrap();
     assert_eq!(result, "hi\nworld\n");
+}
+
+// ── replace_all (design §2.1 file tools row, item ②) ──
+
+/// Value: protects=the replace_all route — with `replace_all: true` an edit
+/// whose `old_text` appears N times replaces EVERY occurrence, so the model
+/// does not need N items or the `sed` its own description forbids.
+/// fails_when=only one match is replaced, or the call errors with the
+/// uniqueness message. seam=runtime behavior + schema default; no_claim=that
+/// the model will use it.
+#[tokio::test]
+async fn test_edit_file_replace_all_replaces_every_occurrence() {
+    let (dir, tool) = setup_temp_workspace();
+    std::fs::write(dir.path().join("rep.txt"), "foo bar foo baz foo\n").unwrap();
+
+    let result = tool
+        .call(
+            &json!({
+                "path": "rep.txt",
+                "edits": [{"old_text": "foo", "new_text": "qux", "replace_all": true}]
+            }),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+
+    assert!(content_text(&result).contains("Successfully applied 1 edit"));
+    let content = std::fs::read_to_string(dir.path().join("rep.txt")).unwrap();
+    assert_eq!(content, "qux bar qux baz qux\n");
+}
+
+/// Value: protects=the default — `replace_all` absent (or false) keeps the
+/// pre-batch behaviour byte-for-byte: the exact uniqueness error, the file
+/// untouched. fails_when=the default path starts replacing multiple matches
+/// or the error text drifts. seam=runtime; no_claim=that false is spelled
+/// out on the wire (the schema default covers that).
+#[tokio::test]
+async fn test_edit_file_replace_all_default_false_keeps_the_uniqueness_error() {
+    let (dir, tool) = setup_temp_workspace();
+    let original = "foo bar foo\n";
+    std::fs::write(dir.path().join("dup.txt"), original).unwrap();
+
+    let result = tool
+        .call(
+            &json!({
+                "path": "dup.txt",
+                "edits": [{"old_text": "foo", "new_text": "baz", "replace_all": false}]
+            }),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        content_text(&result).contains("old_text is not unique — found 2 occurrences"),
+        "default false must keep today's error: {}",
+        content_text(&result)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("dup.txt")).unwrap(),
+        original,
+        "a refused edit must leave the file byte-for-byte untouched"
+    );
+}
+
+/// Value: protects=the empty-needle guard under replace_all — an empty
+/// `old_text` never matches (the position finder refuses empty needles), so
+/// it fails with the not-found error instead of collapsing the file.
+/// fails_when=replace_all turns "" into a successful rewrite.
+#[tokio::test]
+async fn test_edit_file_empty_old_text_is_rejected_even_with_replace_all() {
+    let (dir, tool) = setup_temp_workspace();
+    std::fs::write(dir.path().join("empty-needle.txt"), "content\n").unwrap();
+
+    let result = tool
+        .call(
+            &json!({
+                "path": "empty-needle.txt",
+                "edits": [{"old_text": "", "new_text": "x", "replace_all": true}]
+            }),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+
+    assert!(content_text(&result).contains("old_text not found"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("empty-needle.txt")).unwrap(),
+        "content\n"
+    );
+}
+
+/// Value: protects=the failure shape — replace_all does not soften a
+/// no-match: the same not-found error comes back as without it.
+/// fails_when=replace_all reports success or a different error on zero
+/// occurrences.
+#[tokio::test]
+async fn test_edit_file_replace_all_no_match_fails_like_today() {
+    let (dir, tool) = setup_temp_workspace();
+    std::fs::write(dir.path().join("nomatch.txt"), "hello world\n").unwrap();
+
+    let result = tool
+        .call(
+            &json!({
+                "path": "nomatch.txt",
+                "edits": [{"old_text": "xyz", "new_text": "abc", "replace_all": true}]
+            }),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+
+    assert!(content_text(&result).contains("old_text not found"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("nomatch.txt")).unwrap(),
+        "hello world\n"
+    );
+}
+
+/// Value: protects=the relaxed-level replace_all path — a trailing-
+/// whitespace mismatch with several matches is replaced at every match when
+/// replace_all is set (the uniqueness error stays for the default).
+/// fails_when=level-2 multi-match still errors under replace_all.
+#[test]
+fn test_find_and_replace_rstrip_multiple_with_replace_all() {
+    let result = find_and_replace(
+        "world  x world  y",
+        "world  x world  y",
+        &Edit {
+            old_text: "world \n".to_string(),
+            new_text: "earth".to_string(),
+            replace_all: true,
+        },
+        0,
+    )
+    .unwrap();
+    assert_eq!(result, "earthx earthy");
+}
+
+/// Value: protects=the wire shape — top-level and edits-item keys are sealed
+/// (additionalProperties: false, design §2.1) and `replace_all` is an
+/// optional boolean whose schema default is false. fails_when=any seal or
+/// the default drifts. seam=schema keywords only.
+#[tokio::test]
+async fn edit_file_schema_seals_keys_and_declares_replace_all() {
+    let tool = EditFileTool::new(PathBuf::from("/tmp"));
+    let schema = tool.schema();
+
+    assert_eq!(
+        schema["additionalProperties"], false,
+        "edit_file schema must reject unknown top-level keys: {schema}"
+    );
+    let items = &schema["properties"]["edits"]["items"];
+    assert_eq!(
+        items["additionalProperties"], false,
+        "edits items must reject unknown keys: {schema}"
+    );
+
+    let replace_all = &items["properties"]["replace_all"];
+    assert_eq!(replace_all["type"], "boolean", "{schema}");
+    assert_eq!(replace_all["default"], false, "{schema}");
+
+    // replace_all must stay optional — required lists only old_text/new_text.
+    let required = items["required"].as_array().unwrap();
+    assert!(
+        !required.contains(&json!("replace_all")),
+        "replace_all must not be required: {schema}"
+    );
 }

@@ -1,4 +1,4 @@
-//! `read_image` unit face: type-by-magic, the metadata line, the base64
+//! `view_image` unit face: type-by-magic, the metadata line, the base64
 //! handoff into the vision channel, and the capability degradation.
 
 use std::path::PathBuf;
@@ -79,7 +79,7 @@ async fn run(path_arg: &str, ctx: &ToolContext) -> Vec<Content> {
     let tool = ReadImageTool::new(PathBuf::from("/tmp"));
     tool.call(&json!({ "path": path_arg }), ctx)
         .await
-        .expect("read_image must answer, never error out")
+        .expect("view_image must answer, never error out")
 }
 
 fn text_of(contents: &[Content]) -> String {

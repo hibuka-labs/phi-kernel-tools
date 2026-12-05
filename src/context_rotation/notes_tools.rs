@@ -2,10 +2,10 @@
 //!
 //! Provides read-write access to a persistent scratchpad via 5 tools:
 //! - `notes_list_files` — list note files
-//! - `notes_read_file` — read a note file
+//! - `notes_read` — read a note file
 //! - `notes_search_contents` — search across notes
 //! - `notes_append_to_file` — append to a note
-//! - `notes_write_file` — create/overwrite a note
+//! - `notes_write` — create/overwrite a note
 //!
 //! These are "private" tools — the model uses them silently for state
 //! persistence across context windows.
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::notes::NotesStore;
 
-// ── notes_read_file ─────────────────────────────────────────────────────────
+// ── notes_read ─────────────────────────────────────────────────────────
 
 /// Read a note file with optional line range.
 pub struct NotesReadFileTool {
@@ -34,7 +34,7 @@ impl NotesReadFileTool {
 #[async_trait]
 impl Tool for NotesReadFileTool {
     fn name(&self) -> &'static str {
-        "notes_read_file"
+        "notes_read"
     }
 
     fn description(&self) -> &'static str {
@@ -48,7 +48,7 @@ impl Tool for NotesReadFileTool {
         They are not what earlier windows of this conversation said — that is `history_*`, \
         read-only and the past. And they are not facts meant to outlive the session; those \
         belong in the memory store.\n\n\
-        To add to a note, use `notes_write_file` with `append: true`. Do not rewrite a note to \
+        To add to a note, use `notes_write` with `append: true`. Do not rewrite a note to \
         add a line — that is how the rest of it goes missing."
     }
 
@@ -110,7 +110,7 @@ impl Tool for NotesReadFileTool {
     }
 }
 
-// ── notes_write_file ────────────────────────────────────────────────────────
+// ── notes_write ────────────────────────────────────────────────────────
 
 /// Create or overwrite a note file.
 pub struct NotesWriteFileTool {
@@ -126,7 +126,7 @@ impl NotesWriteFileTool {
 #[async_trait]
 impl Tool for NotesWriteFileTool {
     fn name(&self) -> &'static str {
-        "notes_write_file"
+        "notes_write"
     }
 
     fn description(&self) -> &'static str {
@@ -208,8 +208,8 @@ impl Tool for NotesWriteFileTool {
 ///
 /// Reading and writing are the verbs that need the store: it resolves the
 /// per-session notes path, which is not knowable from a static prompt.
-/// Discovery is folded into `notes_read_file` (no `path` lists), and appending
-/// into `notes_write_file` (`append: true`). Searching is gone — notes are a
+/// Discovery is folded into `notes_read` (no `path` lists), and appending
+/// into `notes_write` (`append: true`). Searching is gone — notes are a
 /// scratchpad, and a name list finds what is in it.
 pub fn create_notes_tools(store: Arc<NotesStore>) -> Vec<Box<dyn Tool>> {
     vec![
@@ -397,7 +397,7 @@ mod tests {
         let store = Arc::new(NotesStore::new(tmp.path(), "test", "main"));
         let tools = create_notes_tools(store);
         let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
-        assert_eq!(names, vec!["notes_read_file", "notes_write_file"]);
+        assert_eq!(names, vec!["notes_read", "notes_write"]);
     }
 
     /// LLM tool-name wire contract: every provider rejects a `tools[].name`

@@ -178,7 +178,14 @@ impl Tool for TaskInputTool {
                     "description": "Named key press to send instead of text."
                 }
             },
-            "required": ["task_id"]
+            "required": ["task_id"],
+            // Seal the text/key union at the schema level: without this an
+            // object with only task_id passes schema and only the runtime
+            // check catches it (design §2.3 — the union hole).
+            "anyOf": [
+                { "required": ["text"] },
+                { "required": ["key"] }
+            ]
         })
     }
 

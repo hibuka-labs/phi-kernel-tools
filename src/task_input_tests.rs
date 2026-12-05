@@ -347,3 +347,58 @@ async fn wire_rejects_bad_input_shapes() {
     }
     assert!(rig.sent_texts().is_empty() && rig.ask_count() == 0);
 }
+
+/// Value: protects=the `{}` hole — the text/key union is sealed at the
+/// schema level (anyOf requires `text` or `key`), so an object carrying only
+/// task_id never passes schema and reaches only the runtime check as
+/// defense in depth (design §2.3). fails_when=the anyOf seal is dropped or
+/// a branch is weakened to an empty schema. seam=schema keywords only;
+/// no_claim=that the runtime check is gone.
+#[test]
+fn task_input_schema_seals_the_text_key_union() {
+    let tool = TaskInputTool::new(BackgroundTaskRegistry::new(8));
+    let schema = tool.schema();
+
+    let branches = schema["anyOf"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the text/key union must be sealed with anyOf: {schema}"));
+    assert_eq!(branches.len(), 2, "one branch per union member: {schema}");
+
+    // Negative probe: `{}` (and task_id-only) satisfy neither branch — the
+    // exact hole the seal closes. Removing the seal fails this assertion.
+    for empty in [json!({}), json!({"task_id": "bg_1"})] {
+        let branch_passes: Vec<bool> = branches
+            .iter()
+            .map(|branch| {
+                branch["required"]
+                    .as_array()
+                    .expect("each anyOf branch is a required-list")
+                    .iter()
+                    .all(|key| {
+                        empty
+                            .get(key.as_str().expect("required keys are strings"))
+                            .is_some()
+                    })
+            })
+            .collect();
+        assert!(
+            !branch_passes.iter().any(|pass| *pass),
+            "{empty} must fail every anyOf branch: {schema}"
+        );
+    }
+
+    // Positive probes: each union member satisfies its own branch.
+    for probe in [
+        json!({"task_id": "bg_1", "text": "y"}),
+        json!({"task_id": "bg_1", "key": "enter"}),
+    ] {
+        let passes = branches.iter().any(|branch| {
+            branch["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|key| probe.get(key.as_str().unwrap()).is_some())
+        });
+        assert!(passes, "{probe} must satisfy one branch: {schema}");
+    }
+}

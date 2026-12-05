@@ -287,7 +287,7 @@ fn ledger_entry(tool: &str, args_json: &str) -> Option<String> {
             str_field(&args, "command")
                 .map(|c| format!("ran `{}`", truncate_chars(&one_line(&c), 60)))?
         }
-        "search_content" => {
+        "search" => {
             let args = parse(args_json)?;
             let pattern = str_field(&args, "pattern")?;
             match str_field(&args, "path") {
@@ -304,11 +304,18 @@ fn ledger_entry(tool: &str, args_json: &str) -> Option<String> {
         }
         "spawn_agent" => {
             let args = parse(args_json)?;
-            str_field(&args, "task_name")
-                .or_else(|| str_field(&args, "name"))
-                .map(|n| format!("spawned sub-agent {n}"))?
+            // `task_name` is optional on the wire (derived at spawn time when
+            // omitted); fall back to a truncated `task` so a spawn without an
+            // explicit name still lands in the ledger.
+            match str_field(&args, "task_name").or_else(|| str_field(&args, "name")) {
+                Some(n) => format!("spawned sub-agent {n}"),
+                None => match str_field(&args, "task") {
+                    Some(t) => format!("spawned sub-agent ({})", truncate_chars(&one_line(&t), 40)),
+                    None => "spawned sub-agent".to_string(),
+                },
+            }
         }
-        "notes_write_file" | "notes_append_to_file" => {
+        "notes_write" | "notes_append_to_file" => {
             let args = parse(args_json)?;
             str_field(&args, "path").map(|p| format!("note {p}"))?
         }
@@ -318,7 +325,7 @@ fn ledger_entry(tool: &str, args_json: &str) -> Option<String> {
         | "history_read_item"
         | "history_search_contents"
         | "notes_list_files"
-        | "notes_read_file"
+        | "notes_read"
         | "notes_search_contents" => {
             return None;
         }
@@ -437,10 +444,7 @@ mod tests {
             vec![
                 call("history_list_windows", serde_json::json!({})),
                 call("notes_list_files", serde_json::json!({})),
-                call(
-                    "notes_read_file",
-                    serde_json::json!({"path": "thread_hint.md"}),
-                ),
+                call("notes_read", serde_json::json!({"path": "thread_hint.md"})),
             ],
         )];
         assert!(extract_ledger(&msgs).is_none());
@@ -451,7 +455,7 @@ mod tests {
         let msgs = vec![assistant(
             "",
             vec![call(
-                "notes_write_file",
+                "notes_write",
                 serde_json::json!({"path": "thread_hint.md", "content": "..."}),
             )],
         )];
@@ -531,6 +535,28 @@ mod tests {
         )];
         let ledger = extract_ledger(&msgs).unwrap();
         assert!(ledger.contains("- spawned sub-agent analyzer"));
+    }
+
+    /// Value: protects=the optional-name path — `task_name` is no longer
+    /// required on the wire (design §2.3), and a spawn that omits it must
+    /// still land in the ledger via the `task` fallback instead of vanishing.
+    /// fails_when=the arm returns None (or drops the entry) when task_name
+    /// is absent. seam=ledger_entry; no_claim=the derived runtime name (the
+    /// ledger sees the wire args, not the derivation).
+    #[test]
+    fn spawn_agent_without_task_name_falls_back_to_task() {
+        let msgs = vec![assistant(
+            "",
+            vec![call(
+                "spawn_agent",
+                serde_json::json!({"task": "read the code"}),
+            )],
+        )];
+        let ledger = extract_ledger(&msgs).unwrap();
+        assert!(
+            ledger.contains("- spawned sub-agent (read the code)"),
+            "{ledger}"
+        );
     }
 
     #[test]

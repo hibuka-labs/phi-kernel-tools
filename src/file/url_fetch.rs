@@ -1,4 +1,4 @@
-//! SSRF-safe HTTP fetching for tool-driven image downloads (`read_image`'s
+//! SSRF-safe HTTP fetching for tool-driven image downloads (`view_image`'s
 //! URL face).
 //!
 //! A URL argument is attacker-influenced text: `http://169.254.169.254/…`

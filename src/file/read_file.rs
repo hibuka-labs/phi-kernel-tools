@@ -201,7 +201,15 @@ impl Tool for ReadFileTool {
 
         json!({
             "type": "object",
-            "properties": props
+            "properties": props,
+            "additionalProperties": false,
+            // Seal the path/paths union at the schema level: without this an
+            // empty object `{}` passes schema and only the runtime check
+            // catches it (design §2.1 — the one real schema hole left here).
+            "anyOf": [
+                { "required": ["path"] },
+                { "required": ["paths"] }
+            ]
         })
     }
 
@@ -520,5 +528,61 @@ mod tests {
         assert!(schema["properties"]["paths"].is_object());
         assert!(schema["properties"]["offset"].is_object());
         assert!(schema["properties"]["limit"].is_object());
+    }
+
+    /// Value: protects=the `{}` hole — an empty object must be rejected by
+    /// the schema itself (anyOf requires `path` or `paths`), not only by the
+    /// runtime check, and unknown top-level keys stay out of the wire shape.
+    /// fails_when=the anyOf seal or additionalProperties is dropped from the
+    /// schema. seam=schema keywords only; no_claim=that the runtime check is
+    /// gone — it stays as defense in depth.
+    #[test]
+    fn read_file_schema_seals_the_path_union_and_extra_keys() {
+        let tool = ReadFileTool::new(crate_root());
+        let schema = tool.schema();
+        assert_eq!(
+            schema["additionalProperties"], false,
+            "read_file schema must reject unknown top-level keys: {schema}"
+        );
+
+        let branches = schema["anyOf"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the path/paths union must be sealed with anyOf: {schema}"));
+        assert_eq!(branches.len(), 2, "one branch per union member: {schema}");
+
+        // Negative probe: `{}` satisfies neither branch — this is the exact
+        // hole the seal closes. If the seal were removed (or a branch were
+        // weakened to an empty schema), this assertion fails.
+        let empty = json!({});
+        let branch_passes: Vec<bool> = branches
+            .iter()
+            .map(|branch| {
+                branch["required"]
+                    .as_array()
+                    .expect("each anyOf branch is a required-list")
+                    .iter()
+                    .all(|key| {
+                        empty
+                            .get(key.as_str().expect("required keys are strings"))
+                            .is_some()
+                    })
+            })
+            .collect();
+        assert!(
+            !branch_passes.iter().any(|pass| *pass),
+            "an empty object must fail every anyOf branch — that is the seal: {schema}"
+        );
+
+        // Positive probes: each union member satisfies its own branch.
+        for probe in [json!({"path": "a.txt"}), json!({"paths": ["a.txt"]})] {
+            let passes = branches.iter().any(|branch| {
+                branch["required"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|key| probe.get(key.as_str().unwrap()).is_some())
+            });
+            assert!(passes, "{probe} must satisfy one branch: {schema}");
+        }
     }
 }

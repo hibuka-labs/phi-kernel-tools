@@ -1,4 +1,4 @@
-//! `read_image` URL face (批5 #14 AC2): the SSRF pipeline end-to-end against
+//! `view_image` URL face (批5 #14 AC2): the SSRF pipeline end-to-end against
 //! local fixture servers. The fixture server is loopback, reached through the
 //! `allow_loopback` TEST SEAM — every OTHER internal class (10.*, metadata
 //! endpoints, …) stays refused mid-pipeline, which is exactly what the
@@ -30,7 +30,7 @@ async fn run(url: &str) -> Vec<Content> {
     seam_tool()
         .call(&json!({ "path": url }), &ToolContext::for_test())
         .await
-        .expect("read_image must answer, never error out")
+        .expect("view_image must answer, never error out")
 }
 
 fn text_of(contents: &[Content]) -> String {

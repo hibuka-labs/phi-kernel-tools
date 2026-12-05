@@ -1,4 +1,4 @@
-//! `read_image` — one entry point for a picture the model should look at,
+//! `view_image` — one entry point for a picture the model should look at,
 //! whether it lives on disk or behind an http(s) URL.
 //!
 //! The result is the vision channel's native shape: a metadata text line
@@ -116,7 +116,7 @@ fn metadata_line(source: &str, dims: (u32, u32), mime: &str, size: usize) -> Str
 #[async_trait]
 impl Tool for ReadImageTool {
     fn name(&self) -> &'static str {
-        "read_image"
+        "view_image"
     }
 
     fn description(&self) -> &'static str {
@@ -183,7 +183,7 @@ impl Tool for ReadImageTool {
         };
 
         let meta = metadata_line(&source, dims, mime, bytes.len());
-        tracing::info!(source = %source, width = dims.0, height = dims.1, mime, size = bytes.len(), "read_image");
+        tracing::info!(source = %source, width = dims.0, height = dims.1, mime, size = bytes.len(), "view_image");
 
         // Capability gate: a model without vision can only read words. The
         // degradation says the picture exists and how to get it seen — the
@@ -193,7 +193,7 @@ impl Tool for ReadImageTool {
         {
             return Ok(vec![Content::text(format!(
                 "{meta}\n[this model cannot see images, so the picture is NOT attached — \
-                 switch to a vision model with /model and call read_image again]"
+                 switch to a vision model with /model and call view_image again]"
             ))]);
         }
 
@@ -205,5 +205,5 @@ impl Tool for ReadImageTool {
 }
 
 #[cfg(test)]
-#[path = "read_image_tests.rs"]
+#[path = "view_image_tests.rs"]
 mod tests;

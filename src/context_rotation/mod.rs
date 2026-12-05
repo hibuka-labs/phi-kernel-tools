@@ -4,9 +4,9 @@
 //! context window rotations. Each store gets the verbs that need it and no
 //! more — see `notes_tools::create_notes_tools` and `history_tool`:
 //!
-//! - **notes**: the per-session scratchpad (`notes_read_file`, `notes_write_file`)
+//! - **notes**: the per-session scratchpad (`notes_read`, `notes_write`)
 //!   — two tools, because only reading and writing need the store to resolve a
-//!   path the prompt cannot name. Listing folds into `notes_read_file`; there is
+//!   path the prompt cannot name. Listing folds into `notes_read`; there is
 //!   no search, because a scratchpad is found by name.
 //! - **history**: the archived windows, one tool (`history`, `op` selects
 //!   list_windows / list_items / read / search) — structured data, so not plain

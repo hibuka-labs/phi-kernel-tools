@@ -138,12 +138,15 @@ mod tests {
         assert!(!agent_base::TypedTool::description(&t).is_empty());
         let schema = t.schema();
         assert_eq!(schema["type"], "object");
-        // Minimal LLM-facing schema: task_name + task are required;
-        // fork_turns / model are optional overrides. depth/full_permission
-        // stay config-driven and never appear in the schema.
+        // Minimal LLM-facing schema: task is required; task_name is optional
+        // (derived from task when omitted); fork_turns / model are optional
+        // overrides. depth/full_permission stay config-driven and never
+        // appear in the schema.
         let required = schema["required"].as_array().unwrap();
-        assert!(required.contains(&"task_name".into()));
         assert!(required.contains(&"task".into()));
+        // task_name is optional (design §2.3): when omitted a short name is
+        // derived from `task`, so a missing name must not fail the call.
+        assert!(!required.contains(&"task_name".into()));
         let props = schema["properties"].as_object().unwrap();
         // 6 = the 2026-09-19 face (task_name/task/fork_turns/model/tools) plus
         // `isolation` — a deliberate knob, D 域 #19 拍板 (2026-12-02).
@@ -432,7 +435,7 @@ mod tests {
         let result = t
             .call_typed(
                 SpawnAgentArgs {
-                    task_name: "helper".into(),
+                    task_name: Some("helper".into()),
                     task: "do something useful".into(),
                     fork_turns: None,
                     model: None,
@@ -488,7 +491,7 @@ mod tests {
         let t = SpawnAgentTool::new(rt.clone(), std::env::current_dir().unwrap());
         let ctx = make_tool_ctx();
         let mk = |n: &str| SpawnAgentArgs {
-            task_name: n.into(),
+            task_name: Some(n.into()),
             task: "do the task".into(),
             fork_turns: None,
             model: None,

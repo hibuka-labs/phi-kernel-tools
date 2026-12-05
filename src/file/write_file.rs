@@ -66,7 +66,8 @@ impl Tool for WriteFileTool {
                     "description": "Set to true to overwrite an existing file. Default: false."
                 }
             },
-            "required": ["path", "content"]
+            "required": ["path", "content"],
+            "additionalProperties": false
         })
     }
 
@@ -377,6 +378,21 @@ mod tests {
         let required_names: Vec<&str> = required.iter().filter_map(|v| v.as_str()).collect();
         assert!(required_names.contains(&"path"));
         assert!(required_names.contains(&"content"));
+    }
+
+    /// Value: protects=the wire shape — unknown top-level keys are rejected
+    /// by the schema (design §2.1, aligned with the memory_*/tool_search
+    /// shape), so a stray argument never rides along silently.
+    /// fails_when=additionalProperties is dropped from the write_file schema.
+    /// seam=schema keyword only; no_claim=that the runtime enforces it too.
+    #[tokio::test]
+    async fn write_file_schema_seals_additional_properties() {
+        let tool = WriteFileTool::new(PathBuf::from("/tmp"));
+        let schema = tool.schema();
+        assert_eq!(
+            schema["additionalProperties"], false,
+            "write_file schema must reject unknown top-level keys: {schema}"
+        );
     }
 
     #[tokio::test]

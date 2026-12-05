@@ -8,10 +8,15 @@ use serde_json::{Value, json};
 use super::resolve_path;
 
 /// A single edit operation: replace `old_text` with `new_text`.
+///
+/// `replace_all` (default false) opts this one edit out of the uniqueness
+/// rule: every occurrence of `old_text` is replaced instead of exactly one.
 #[derive(Debug, Deserialize, Serialize)]
 struct Edit {
     old_text: String,
     new_text: String,
+    #[serde(default)]
+    replace_all: bool,
 }
 
 /// Precision replacement tool — replaces exact text blocks in a file.
@@ -29,7 +34,9 @@ struct Edit {
 ///
 /// # Safety guarantees
 ///
-/// - Each `old_text` must be unique in the file (appears exactly once)
+/// - Each `old_text` must be unique in the file (appears exactly once) —
+///   unless the edit sets `replace_all: true`, which replaces every
+///   occurrence of that `old_text`
 /// - Edits must not overlap — overlapping edits are rejected
 /// - Atomic write: content is written to a temp file then renamed
 /// - Original line endings (`\n` vs `\r\n`) are preserved
@@ -65,7 +72,8 @@ impl Tool for EditFileTool {
         "Performs exact string replacement in a file.\n\n\
          - You must Read the file in this conversation before editing, or the call will fail.\n\
          - `old_text` must match the file exactly, including indentation, and be unique — the edit fails otherwise.\n\
-         - Multiple edits are applied to the original file (not incrementally).\n\
+         - Set `replace_all: true` on an edit to replace EVERY occurrence of its `old_text` instead of requiring uniqueness.\n\
+         - Multiple edits are applied to the original file (not incrementally). A failing edit leaves the file untouched — every edit is checked before anything is written.\n\
          - Do NOT use it to create a file or replace one whole — that is `write_file`.\n\
          - Do NOT do this through `execute_command` with `sed -i`, `tee`, or a redirection: those work on bytes you cannot see and report nothing when they write the wrong ones. This tool fails loudly instead.\n\
          - Changing bytes does not prove the change is right: after an edit that carries behaviour, run the check that would catch it being wrong."
@@ -81,24 +89,31 @@ impl Tool for EditFileTool {
                 },
                 "edits": {
                     "type": "array",
-                    "description": "List of edit operations. Each edit has old_text and new_text.",
+                    "description": "List of edit operations. Each edit has old_text and new_text, plus optional replace_all.",
                     "items": {
                         "type": "object",
                         "properties": {
                             "old_text": {
                                 "type": "string",
-                                "description": "The exact text to find and replace. Must appear exactly once in the file."
+                                "description": "The exact text to find and replace. Must appear exactly once in the file unless replace_all is true."
                             },
                             "new_text": {
                                 "type": "string",
                                 "description": "The replacement text."
+                            },
+                            "replace_all": {
+                                "type": "boolean",
+                                "default": false,
+                                "description": "Replace every occurrence of old_text in the file. Default: false — old_text must appear exactly once."
                             }
                         },
-                        "required": ["old_text", "new_text"]
+                        "required": ["old_text", "new_text"],
+                        "additionalProperties": false
                     }
                 }
             },
-            "required": ["path", "edits"]
+            "required": ["path", "edits"],
+            "additionalProperties": false
         })
     }
 
@@ -309,13 +324,20 @@ fn check_overlaps(original: &str, edits: &[Edit]) -> Result<(), String> {
 
     for (i, edit) in edits.iter().enumerate() {
         let positions = find_all_positions(original, &edit.old_text);
-        if positions.len() != 1 {
-            // Uniqueness is checked later; skip non-unique for overlap check
+        if positions.is_empty() {
             continue;
         }
-        let start = positions[0];
-        let end = start + edit.old_text.len();
-        ranges.push((start, end, i));
+        if positions.len() == 1 || edit.replace_all {
+            // A `replace_all` edit touches every occurrence, so every span
+            // counts for overlap; a unique edit keeps its single span.
+            for start in positions {
+                let end = start + edit.old_text.len();
+                ranges.push((start, end, i));
+            }
+            continue;
+        }
+        // Non-unique without replace_all: uniqueness is checked later; skip
+        // non-unique for overlap check
     }
 
     // Sort by start position
@@ -356,6 +378,8 @@ fn find_all_positions(haystack: &str, needle: &str) -> Vec<usize> {
 ///
 /// Matching is performed against `current` (which reflects previous edits),
 /// but uniqueness is verified against `original` to prevent ambiguity.
+/// With `edit.replace_all` set, every occurrence (at whichever fallback level
+/// matched) is replaced instead of requiring uniqueness.
 ///
 /// Returns the new content on success, or an error string.
 fn find_and_replace(
@@ -372,6 +396,15 @@ fn find_and_replace(
     }
     if matches.is_empty() {
         // Fall through to relaxed matching
+    } else if edit.replace_all {
+        // `replace_all`: every exact occurrence is replaced — the uniqueness
+        // rule is opt-out per edit item (design §2.1, default false keeps
+        // the error below byte-for-byte).
+        let spans: Vec<(usize, &str)> = matches
+            .iter()
+            .map(|&pos| (pos, &current[pos..pos + edit.old_text.len()]))
+            .collect();
+        return Ok(apply_replace_all(current, &spans, &edit.new_text));
     } else {
         // Multiple exact matches — ambiguity
         // Check if it was unique in the original
@@ -399,6 +432,9 @@ fn find_and_replace(
             let (pos, actual) = current_rstrip[0];
             return Ok(apply_replace(current, pos, actual, &edit.new_text));
         }
+        if edit.replace_all && !current_rstrip.is_empty() {
+            return Ok(apply_replace_all(current, &current_rstrip, &edit.new_text));
+        }
         if current_rstrip.len() > 1 {
             return Err(format!(
                 "old_text (with trailing whitespace stripped) is not unique — found {} matches. \
@@ -416,6 +452,9 @@ fn find_and_replace(
             let (pos, actual) = current_trim[0];
             return Ok(apply_replace(current, pos, actual, &edit.new_text));
         }
+        if edit.replace_all && !current_trim.is_empty() {
+            return Ok(apply_replace_all(current, &current_trim, &edit.new_text));
+        }
         if current_trim.len() > 1 {
             return Err(format!(
                 "old_text (with whitespace trimmed) is not unique — found {} matches. \
@@ -432,6 +471,9 @@ fn find_and_replace(
         if current_nfc.len() == 1 {
             let (pos, actual) = current_nfc[0];
             return Ok(apply_replace(current, pos, actual, &edit.new_text));
+        }
+        if edit.replace_all && !current_nfc.is_empty() {
+            return Ok(apply_replace_all(current, &current_nfc, &edit.new_text));
         }
         if current_nfc.len() > 1 {
             return Err(format!(
@@ -574,6 +616,17 @@ fn apply_replace(content: &str, pos: usize, old: &str, new: &str) -> String {
     result
 }
 
+/// Apply one replacement at every given `(byte position, matched text)` span.
+/// Spans are ascending and non-overlapping; they are applied right-to-left so
+/// earlier offsets stay valid as the string grows.
+fn apply_replace_all(content: &str, spans: &[(usize, &str)], new: &str) -> String {
+    let mut result = content.to_string();
+    for &(pos, actual) in spans.iter().rev() {
+        result = apply_replace(&result, pos, actual, new);
+    }
+    result
+}
+
 // ── Fuzz exports ──
 #[cfg(feature = "fuzzing")]
 pub mod fuzz_exports {
@@ -592,6 +645,7 @@ pub mod fuzz_exports {
         let edit = Edit {
             old_text: old_text.to_string(),
             new_text: new_text.to_string(),
+            replace_all: false,
         };
         super::find_and_replace(current, original, &edit, 0)
     }
