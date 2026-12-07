@@ -27,12 +27,16 @@ const MAX_ENTRY_CHARS: usize = 80;
 const MAX_NARRATION_CHARS: usize = 200;
 /// Whole-ledger char cap (injected into every fresh window — must stay
 /// small against a minimum viable budget of ~4k work-room tokens).
+/// Overflow drops the OLDEST actions; the narration and the closing lines
+/// are protected (see `extract_ledger`).
 const MAX_LEDGER_CHARS: usize = 1200;
 
 /// Keep at most this many artifact references (the most recent ones).
 const MAX_INDEX_ENTRIES: usize = 10;
 /// Whole-index char cap (same order as the ledger: tiny against a fresh
-/// window's work room).
+/// window's work room). Overflow drops the OLDEST artifacts; the header,
+/// the omitted marker and the closing tag are protected (see
+/// `extract_artifact_index`).
 const MAX_INDEX_CHARS: usize = 2_000;
 
 /// Extract the activity ledger from an outgoing window's messages.
@@ -76,28 +80,61 @@ pub fn extract_ledger(messages: &[ChatMessage]) -> Option<String> {
 
     let mut out = String::from("<activity_ledger>\n");
     out.push_str("Covered in the previous window (do NOT redo this work):\n");
+
+    // The narration and the closing line are what the fresh window needs
+    // most ("where did the train stop" + what to do with the list), so they
+    // claim their budget before any entry does. Entries then fill from the
+    // newest backwards, so overflowing drops the OLDEST actions and never
+    // the recent ones.
+    //
+    // Session 20261122_c2c1e323 is why: truncating the rendered string from
+    // the head cut `Where you left off`, the closing line and the closing
+    // tag, and kept the oldest ~13 of the last 30 actions — the opposite of
+    // what MAX_ENTRIES intends, and the fresh window got an unclosed ledger
+    // with no pointer to where the work stopped.
     let skipped = entries.len().saturating_sub(MAX_ENTRIES);
-    if skipped > 0 {
-        out.push_str(&format!("- (+{skipped} earlier actions omitted)\n"));
+    let mut narration_block = String::new();
+    if let Some(text) = narration {
+        narration_block.push_str("Where you left off: ");
+        narration_block.push_str(&text);
+        narration_block.push('\n');
     }
-    for entry in &entries[skipped..] {
+    let tail = "Continue from here; re-read a file only for details this ledger lacks.\n\
+                </activity_ledger>";
+    // Reserve the widest omitted-line this window could print, so once the
+    // real count is known the line can never push the total over the cap.
+    let omitted_reserve = format!("- (+{} earlier actions omitted)\n", entries.len());
+    let budget = MAX_LEDGER_CHARS
+        .saturating_sub(out.chars().count())
+        .saturating_sub(narration_block.chars().count())
+        .saturating_sub(tail.chars().count())
+        .saturating_sub(omitted_reserve.chars().count());
+
+    // Keep at least one entry even if it alone exceeds the budget, so an
+    // overflowing ledger still points somewhere instead of coming back empty.
+    let mut kept: Vec<&String> = Vec::new();
+    let mut used = 0usize;
+    for entry in entries[skipped..].iter().rev() {
+        let cost = 3 + entry.chars().count(); // "- " + entry + "\n"
+        if used + cost > budget && !kept.is_empty() {
+            break;
+        }
+        used += cost;
+        kept.push(entry);
+    }
+    kept.reverse();
+
+    let omitted = entries.len() - kept.len();
+    if omitted > 0 {
+        out.push_str(&format!("- (+{omitted} earlier actions omitted)\n"));
+    }
+    for entry in kept {
         out.push_str("- ");
         out.push_str(entry);
         out.push('\n');
     }
-    if let Some(text) = narration {
-        out.push_str("Where you left off: ");
-        out.push_str(&text);
-        out.push('\n');
-    }
-    out.push_str("Continue from here; re-read a file only for details this ledger lacks.\n");
-    out.push_str("</activity_ledger>");
-
-    // Pathological growth guard (a 1200-char ledger is ~400 tokens).
-    if out.chars().count() > MAX_LEDGER_CHARS {
-        let head: String = out.chars().take(MAX_LEDGER_CHARS - 3).collect();
-        return Some(format!("{head}..."));
-    }
+    out.push_str(&narration_block);
+    out.push_str(tail);
     Some(out)
 }
 
@@ -117,12 +154,29 @@ pub fn extract_ledger(messages: &[ChatMessage]) -> Option<String> {
 /// arrive as shape-A user messages and tool results alike. Returns `None`
 /// when the window spilled nothing.
 pub fn extract_artifact_index(messages: &[ChatMessage]) -> Option<String> {
+    extract_artifact_index_with_caps(messages, super::anchor::AnchorCaps::FULL)
+}
+
+/// [`extract_artifact_index`] with the receiving face's cashing verbs (B9):
+/// `obs.fetch` is a **code_cell Python API**, not a chat tool — without
+/// `code_cell` the pointer suffixes are dead instructions, so the lines
+/// degrade to plain summaries and the header names the history archive
+/// instead of a fetch verb (review F6).
+pub fn extract_artifact_index_with_caps(
+    messages: &[ChatMessage],
+    caps: super::anchor::AnchorCaps,
+) -> Option<String> {
     let mut entries: Vec<(String, String)> = Vec::new(); // (id, line), recency order
     for msg in messages {
         for text in message_texts(msg) {
             for line in text.lines() {
                 let Some((id, line)) = artifact_ref_line(line) else {
                     continue;
+                };
+                let line = if caps.code_cell {
+                    line
+                } else {
+                    strip_obs_fetch(&line)
                 };
                 // Re-mention moves the entry to the end (most recent wins,
                 // and one id occupies one line — never a stack of echoes).
@@ -137,21 +191,48 @@ pub fn extract_artifact_index(messages: &[ChatMessage]) -> Option<String> {
 
     let skipped = entries.len().saturating_sub(MAX_INDEX_ENTRIES);
     let mut out = String::from("<artifact_index>\n");
-    out.push_str("Spilled artifacts still fetchable from the previous window (fetch with obs.fetch('<id>') for the full body; print only the part you need):\n");
-    if skipped > 0 {
-        out.push_str(&format!("- (+{skipped} earlier artifacts omitted)\n"));
+    out.push_str(if caps.code_cell {
+        "Spilled artifacts still fetchable from the previous window (fetch with obs.fetch('<id>') for the full body; print only the part you need):\n"
+    } else {
+        "Spilled artifact summaries from the previous window (full bodies travel with the history archive; this face has no code_cell, so they are not fetchable here):\n"
+    });
+
+    // Same budget discipline as the ledger: the header, the omitted marker
+    // and the closing tag are protected, and entries fill from the newest
+    // backwards — overflow drops the OLDEST artifacts, never the recent ones
+    // and never the closing tag. (The previous head-truncation guard cut the
+    // tail instead, i.e. the newest entries and `</artifact_index>` — the
+    // opposite of what MAX_INDEX_ENTRIES intends.)
+    let tail = "</artifact_index>";
+    let omitted_reserve = format!("- (+{} earlier artifacts omitted)\n", entries.len());
+    let budget = MAX_INDEX_CHARS
+        .saturating_sub(out.chars().count())
+        .saturating_sub(tail.chars().count())
+        .saturating_sub(omitted_reserve.chars().count());
+
+    // Keep at least one entry even if it alone exceeds the budget, so an
+    // overflowing index still points somewhere instead of coming back empty.
+    let mut kept: Vec<&(String, String)> = Vec::new();
+    let mut used = 0usize;
+    for entry in entries[skipped..].iter().rev() {
+        let cost = 1 + entry.1.chars().count(); // line + '\n'
+        if used + cost > budget && !kept.is_empty() {
+            break;
+        }
+        used += cost;
+        kept.push(entry);
     }
-    for (_, line) in &entries[skipped..] {
+    kept.reverse();
+
+    let omitted = entries.len() - kept.len();
+    if omitted > 0 {
+        out.push_str(&format!("- (+{omitted} earlier artifacts omitted)\n"));
+    }
+    for (_, line) in kept {
         out.push_str(line);
         out.push('\n');
     }
-    out.push_str("</artifact_index>");
-
-    // Pathological growth guard (same shape as the ledger's).
-    if out.chars().count() > MAX_INDEX_CHARS {
-        let head: String = out.chars().take(MAX_INDEX_CHARS - 3).collect();
-        return Some(format!("{head}..."));
-    }
+    out.push_str(tail);
     Some(out)
 }
 
@@ -165,6 +246,16 @@ fn artifact_ref_line(line: &str) -> Option<(String, String)> {
         return None;
     }
     Some((id.to_string(), line.to_string()))
+}
+
+/// Drop the `— obs.fetch('art_xxxx') for the full body` pointer suffix from
+/// a recognized artifact line — the degraded form for faces without
+/// `code_cell` (the pointer would be a dead instruction).
+fn strip_obs_fetch(line: &str) -> String {
+    match line.find(" — obs.fetch(") {
+        Some(i) => line[..i].to_string(),
+        None => line.to_string(),
+    }
 }
 
 /// The prose carrier of every message variant (`Custom` carries structured
@@ -191,54 +282,20 @@ fn message_texts(msg: &ChatMessage) -> Vec<&str> {
 /// task's spine and is never evicted. Returns the whole `<plan>` block for
 /// the hint slot and the `notes/plan_state.md` mirror.
 pub fn extract_plan_state(messages: &[ChatMessage]) -> Option<String> {
-    use agent_base::{PlanItem, PlanStepStatus, UpdatePlanArgs};
+    use agent_base::PlanStepStatus;
 
-    let mut objective: Option<String> = None;
-    let mut hinted_objective: Option<String> = None;
-    let mut plan: Option<Vec<PlanItem>> = None;
-
-    for msg in messages {
-        for text in message_texts(msg) {
-            if let Some(obj) = hinted_plan_objective(text) {
-                hinted_objective = Some(obj);
-            }
-        }
-        let ChatMessage::Assistant {
-            tool_calls: Some(calls),
-            ..
-        } = msg
-        else {
-            continue;
-        };
-        for call in calls {
-            if call.name != "update_plan" {
-                continue;
-            }
-            // A malformed or schema-breaking call is skipped exactly as the
-            // live tool would reject it — the last valid state stands.
-            let Ok(args) = serde_json::from_str::<UpdatePlanArgs>(&call.arguments) else {
-                continue;
-            };
-            if let Some(obj) = args.objective {
-                objective = Some(obj);
-            }
-            if !args.plan.is_empty() {
-                plan = Some(args.plan);
-            }
-        }
-    }
-
-    let plan = plan?;
-    let objective = objective.or(hinted_objective);
+    // The update_plan walk lives in `handoff_format::plan_state` — one owner
+    // for "what did the model's plan say" (the mechanical floor reads it too).
+    let state = super::handoff_format::plan_state(messages)?;
 
     let mut out = String::from("<plan>\n");
     out.push_str("Standing plan (update it with update_plan as you progress):\n");
-    if let Some(obj) = objective {
+    if let Some(obj) = state.objective {
         out.push_str("Objective: ");
         out.push_str(&obj);
         out.push('\n');
     }
-    for item in plan {
+    for item in state.plan {
         let status = match item.status {
             PlanStepStatus::Pending => "pending",
             PlanStepStatus::InProgress => "in_progress",
@@ -252,17 +309,6 @@ pub fn extract_plan_state(messages: &[ChatMessage]) -> Option<String> {
     }
     out.push_str("</plan>");
     Some(out)
-}
-
-/// The `Objective: ` line of a previously-injected `<plan>` block — the
-/// objective-inheritance source when this window's calls omitted it.
-fn hinted_plan_objective(text: &str) -> Option<String> {
-    let start = text.find("<plan>")?;
-    let region = &text[start..];
-    let end = region.find("</plan>").unwrap_or(region.len());
-    region[..end]
-        .lines()
-        .find_map(|line| line.strip_prefix("Objective: ").map(str::to_string))
 }
 
 /// Map one tool call to a ledger line. `None` = not worth recording
@@ -495,6 +541,40 @@ mod tests {
         assert!(ledger.contains("file_39.rs"));
     }
 
+    /// Value: protects=the tail-first char budget — when `MAX_LEDGER_CHARS`
+    /// (not `MAX_ENTRIES`) is the binding constraint, the newest actions and
+    /// the `Where you left off` pointer survive while the OLDEST are dropped.
+    /// fails_when=the rendered ledger is truncated from the head again
+    /// (session 20261122_c2c1e323: the fresh window got an unclosed ledger,
+    /// no narration, and the oldest entries of the last 30). seam=ledger
+    /// rendering; no_claim=the exact number of entries that fit.
+    #[test]
+    fn char_budget_drops_the_oldest_entries_and_keeps_the_narration() {
+        // 30 distinct paths whose lines overrun 1200 chars while staying at
+        // exactly MAX_ENTRIES, so only the char cap can be what trims.
+        let calls: Vec<_> = (0..30)
+            .map(|i| {
+                call(
+                    "read_file",
+                    serde_json::json!({"path": format!("crates/some-module/src/file_{i:02}.rs")}),
+                )
+            })
+            .collect();
+        let msgs = vec![assistant("改到一半，下一步接 uninstall_tests。", calls)];
+        let ledger = extract_ledger(&msgs).unwrap();
+
+        assert!(
+            ledger.chars().count() <= MAX_LEDGER_CHARS,
+            "cap must hold: {}",
+            ledger.chars().count()
+        );
+        assert!(ledger.contains("earlier actions omitted"), "{ledger}");
+        assert!(ledger.contains("file_29.rs"), "{ledger}");
+        assert!(!ledger.contains("file_00.rs"), "{ledger}");
+        assert!(ledger.contains("Where you left off: 改到一半"), "{ledger}");
+        assert!(ledger.ends_with("</activity_ledger>"), "{ledger}");
+    }
+
     #[test]
     fn long_command_and_narration_are_truncated() {
         let long_cmd = "x".repeat(300);
@@ -617,6 +697,37 @@ mod tests {
         assert!(index.contains("earlier artifacts omitted"), "{index}");
         assert!(!index.contains("artifact art_0001 ("), "{index}");
         assert!(index.contains("artifact art_0012 ("), "{index}");
+    }
+
+    /// Value: protects=the tail-first char budget — when `MAX_INDEX_CHARS`
+    /// (not `MAX_INDEX_ENTRIES`) is the binding constraint, the newest
+    /// artifacts and the closing tag survive while the OLDEST are dropped.
+    /// fails_when=the index is truncated from the head again (the previous
+    /// guard cut the newest entries and `</artifact_index>`). seam=index
+    /// rendering; no_claim=the exact number of entries that fit.
+    #[test]
+    fn char_budget_drops_the_oldest_artifacts_and_keeps_the_closing_tag() {
+        // Lines long enough that 10 of them overrun 2000 chars, so the char
+        // cap — not MAX_INDEX_ENTRIES — is what trims.
+        let body = "B".repeat(500);
+        let mut msgs = Vec::new();
+        for i in 1..=12 {
+            let line = format!(
+                "artifact art_{i:04} (stdout, 500 bytes): {body} — obs.fetch('art_{i:04}') for the full body"
+            );
+            msgs.push(ChatMessage::user(line));
+        }
+        let index = extract_artifact_index(&msgs).unwrap();
+
+        assert!(
+            index.chars().count() <= MAX_INDEX_CHARS,
+            "cap must hold: {}",
+            index.chars().count()
+        );
+        assert!(index.contains("earlier artifacts omitted"), "{index}");
+        assert!(index.contains("artifact art_0012 ("), "{index}");
+        assert!(!index.contains("artifact art_0003 ("), "{index}");
+        assert!(index.ends_with("</artifact_index>"), "{index}");
     }
 
     #[test]
@@ -749,5 +860,36 @@ mod tests {
         )];
         let plan = extract_plan_state(&msgs).unwrap();
         assert!(plan.contains(&long), "step text must not be truncated");
+    }
+
+    /// Value: protects=B9 (no dead pointers): without `code_cell` the
+    /// artifact index degrades to plain summaries — `obs.fetch` is a
+    /// code_cell Python API, not a chat tool; fails_when=the caps variant
+    /// still renders obs.fetch instructions; why_new=pins review F6;
+    /// seam=caps; no_claim=obs API behaviour.
+    #[test]
+    fn no_artifact_anchor_without_code_cell() {
+        let msgs = vec![ChatMessage::user(
+            "artifact art_0001 (stdout, 11 bytes): first body — obs.fetch('art_0001') for the full body",
+        )];
+        let full = extract_artifact_index(&msgs).unwrap();
+        assert!(
+            full.contains("obs.fetch('art_0001')"),
+            "full face keeps the verb"
+        );
+        let capped = extract_artifact_index_with_caps(
+            &msgs,
+            super::super::anchor::AnchorCaps {
+                history: true,
+                code_cell: false,
+            },
+        )
+        .unwrap();
+        assert!(!capped.contains("obs.fetch"), "no dead fetch verb");
+        assert!(capped.contains("first body"), "the summary survives");
+        assert!(
+            capped.contains("history archive"),
+            "header names the real recovery path"
+        );
     }
 }
