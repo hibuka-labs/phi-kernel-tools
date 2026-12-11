@@ -1,4 +1,5 @@
 use super::*;
+use std::time::{Duration, Instant};
 
 /// Helper: build a registry + cancel token.
 fn setup(max_tasks: usize) -> (Arc<BackgroundTaskRegistry>, CancellationToken) {
@@ -15,61 +16,6 @@ fn register_returns_bg_id() {
     let id = reg.register("echo hi", None, token, None, 0).unwrap();
     assert!(id.starts_with("bg_"), "id should start with bg_: {id}");
     assert_eq!(id.len(), 11, "bg_ + 8 hex chars = 11");
-}
-
-// ── not_found teaching message ──
-
-#[test]
-fn not_found_message_redirects_sub_agent_polling() {
-    // Session 20260919_f65b754c: 12 × `bg_analyze-*` polls for reports
-    // that are pushed, not fetched. The error must name the redirect.
-    let msg = not_found_message("bg_analyze-codex");
-    assert!(msg.contains("bg_analyze-codex"), "id echoed: {msg}");
-    assert!(msg.contains("not found"), "fact first: {msg}");
-    assert!(msg.contains("sub-agent"), "names the confusion: {msg}");
-    assert!(msg.contains("end your turn"), "names the action: {msg}");
-}
-
-// ── render_status self-truncation ──
-
-fn done_snapshot(stdout: &str, stderr: &str) -> BackgroundTaskSnapshot {
-    BackgroundTaskSnapshot {
-        id: "bg_deadbeef".into(),
-        command: "big".into(),
-        working_dir: None,
-        timeout_ms: 0,
-        status: BackgroundTaskStatus::Done,
-        started_at: Instant::now(),
-        finished_at: Some(Instant::now()),
-        stdout: stdout.to_string(),
-        stderr: stderr.to_string(),
-        exit_code: Some(0),
-        consumed: false,
-        pty: false,
-        waiting_input: None,
-    }
-}
-
-/// A fat task result must self-truncate to the engine's output budget
-/// (head+tail + marker) instead of dying as `ToolOutputTooLarge` (session
-/// 20261018_7844215b).
-#[test]
-fn render_status_self_truncates_to_budget() {
-    let snap = done_snapshot(&format!("HEAD{}", "x".repeat(40_000)), &"e".repeat(40_000));
-    let text = render_status(&snap, Some(2_000), None);
-    assert!(
-        text.chars().count() <= 2_000,
-        "over budget: {}",
-        text.chars().count()
-    );
-    assert!(text.contains("output truncated"), "marker missing:\n{text}");
-}
-
-#[test]
-fn render_status_unbounded_keeps_full_output() {
-    let text = render_status(&done_snapshot("hello", "err"), None, None);
-    assert!(text.contains("hello"), "stdout dropped:\n{text}");
-    assert!(text.contains("err"), "stderr dropped:\n{text}");
 }
 
 #[test]
@@ -117,7 +63,7 @@ fn register_allows_new_after_terminal() {
     let t3 = CancellationToken::new();
     let id1 = reg.register("cmd1", None, t1, None, 0).unwrap();
     reg.register("cmd2", None, t2, None, 0).unwrap();
-    reg.finish(&id1, Some(0));
+    reg.finish(&id1, Some(0), false);
     reg.register("cmd3", None, t3, None, 0).unwrap();
 }
 
@@ -127,7 +73,7 @@ fn register_allows_new_after_terminal() {
 fn finish_sets_done_and_exit_code() {
     let (reg, token) = setup(4);
     let id = reg.register("cmd", None, token, None, 0).unwrap();
-    reg.finish(&id, Some(42));
+    reg.finish(&id, Some(42), false);
     let snap = reg.snapshot(&id).unwrap();
     assert_eq!(snap.status, BackgroundTaskStatus::Done);
     assert_eq!(snap.exit_code, Some(42));
@@ -138,7 +84,7 @@ fn finish_sets_done_and_exit_code() {
 fn terminal_state_protection() {
     let (reg, token) = setup(4);
     let id = reg.register("cmd", None, token, None, 0).unwrap();
-    reg.finish(&id, Some(0));
+    reg.finish(&id, Some(0), false);
     // Try to update to Error — should be ignored.
     reg.set_error(&id, "boom".into());
     let snap = reg.snapshot(&id).unwrap();
@@ -151,7 +97,7 @@ fn terminal_state_protection() {
 fn gc_sweeps_by_consume_then_fallback_ttl() {
     let (reg, token) = setup(4);
     let id = reg.register("cmd", None, token, None, 0).unwrap();
-    reg.finish(&id, Some(0));
+    reg.finish(&id, Some(0), false);
 
     // Pure read keeps it; long TTL keeps it; consumed → swept next gc().
     assert_eq!(reg.snapshot_all().len(), 1);
@@ -200,6 +146,8 @@ fn output_tail_merges_stdout_and_stderr_with_cap() {
         consumed: false,
         pty: false,
         waiting_input: None,
+        stopped_by_agent: false,
+        stopped_by: None,
     };
     let tail = snap.output_tail(1024);
     assert!(tail.contains("line1"), "stdout kept: {tail}");
@@ -248,88 +196,208 @@ fn bound_buffer_ascii_keeps_head_and_tail() {
     assert!(buf.ends_with("abcdefghij\n"), "tail kept");
 }
 
-// ── G3: task_output overflow spill ───────────────────────────────────
+// ── Kill attribution (three-condition rule) ──────────────────────────
 
-use crate::spill::StubSink;
-use agent_base::tool::content_text;
+fn running_task(reg: &BackgroundTaskRegistry, token: CancellationToken, cmd: &str) -> String {
+    reg.register(cmd, None, token, None, 0).unwrap()
+}
 
-/// protects: G3b on `task_output` — a status envelope over budget spills the
-/// full pre-truncation status JSON (kind `shell_output`) and the result
-/// marker names the artifact with the read_file continuation hint.
-/// fails_when: the artifact is missing or holds trimmed fields, or the marker
-/// carries no path.
-/// no_claim: no-sink degradation (render cards) or execute_command (its card).
-#[tokio::test]
-async fn task_output_over_cap_spills_full_status_json() {
-    let dir = tempfile::tempdir().unwrap();
-    let sink = StubSink::new(dir.path());
-    let (reg, token) = setup(4);
-    let id = reg.register("big", None, token, None, 0).unwrap();
-    reg.append_output(&id, Some(&"x".repeat(30_000)), Some(&"e".repeat(30_000)));
-    reg.finish(&id, Some(0));
+#[test]
+fn kill_command_witnesses_matching_running_tasks_only() {
+    let (reg, token) = setup(8);
+    let server = running_task(&reg, token.clone(), "mvn -o spring-boot:run");
+    let tests = running_task(&reg, token.clone(), "mvn -o test");
+    let done = running_task(&reg, token.clone(), "sleep 1");
+    reg.finish(&done, Some(0), false);
 
-    let tool = TaskOutputTool::new(reg).with_spill(sink.clone());
-    let mut ctx = ToolContext::for_test();
-    ctx.max_output_chars = Some(2_000);
-
-    let out = tool.call(&json!({"task_id": id}), &ctx).await.unwrap();
-    let text = content_text(&out);
-    assert!(
-        text.contains("full output:"),
-        "path marker missing:\n{text:.400}"
-    );
-    assert!(
-        text.contains("(use read_file with offset/limit)"),
-        "continuation hint missing:\n{text:.400}"
-    );
-
-    let calls = sink.calls();
-    assert_eq!(calls.len(), 1, "exactly one spill per cut");
-    assert_eq!(calls[0].kind, "shell_output");
-    // The spill body is the full untrimmed status JSON: its payload fields
-    // hold the whole buffered output, not the budget-cut fields.
-    let v: Value = serde_json::from_str(&calls[0].body).expect("spill body is valid JSON");
-    assert_eq!(v["status"], "done");
-    assert!(
-        v["stdout"].as_str().unwrap().chars().count() > 2_000,
-        "spilled stdout must not be the truncated field"
-    );
-    assert!(
-        v["stderr"].as_str().unwrap().chars().count() > 2_000,
-        "spilled stderr must not be the truncated field"
-    );
-    // Fetch round-trip: artifact bytes == recorded body.
+    let hits = reg.note_kill_command("pkill -f spring-boot:run");
+    let hit_ids: Vec<&str> = hits.iter().map(|(id, _)| id.as_str()).collect();
     assert_eq!(
-        std::fs::read_to_string(&calls[0].path).unwrap(),
-        calls[0].body
+        hit_ids,
+        vec![server.as_str()],
+        "only the pattern match: {hits:?}"
+    );
+    assert!(
+        !hit_ids.contains(&tests.as_str()),
+        "mvn test must not be witnessed"
     );
 }
 
-/// protects: D3 (tool-adjustment-design §2.3, 2026-12-05) — `wait` is a pty
-/// primitive; a non-pty background command refuses it and names the two
-/// better channels (exit notification, spill + `read_file`) instead of
-/// blocking the turn. fails_when=the refusal disappears (a blocking wait
-/// returns or is silently ignored). why_new=the cut is new.
-/// seam=task_output call; no_claim=about pty tasks (wait still works there).
-#[tokio::test]
-async fn wait_is_refused_on_a_non_pty_task() {
-    let (reg, token) = setup(4);
-    let id = reg.register("sleep 99", None, token, None, 0).unwrap();
-    let tool = TaskOutputTool::new(reg);
-    let out = tool
-        .call(
-            &json!({"task_id": id, "wait": true}),
-            &ToolContext::for_test(),
-        )
-        .await
+#[test]
+fn kill_command_without_targets_witnesses_nothing() {
+    let (reg, token) = setup(8);
+    let _task = running_task(&reg, token.clone(), "mvn -o spring-boot:run");
+    // `echo pkill` is not a kill-class command (first-word check).
+    let hits = reg.note_kill_command("echo pkill done");
+    assert!(hits.is_empty(), "echo must not witness: {hits:?}");
+}
+
+#[test]
+fn witness_plus_window_plus_killed_like_attributes() {
+    let (reg, token) = setup(8);
+    let id = running_task(&reg, token.clone(), "mvn -o spring-boot:run");
+    reg.note_kill_command("pkill -f spring-boot:run");
+    reg.finish(&id, None, true); // signal stop
+
+    let snap = reg.snapshot(&id).unwrap();
+    assert!(snap.stopped_by_agent, "three conditions hold");
+    assert_eq!(snap.stopped_by.as_deref(), Some("pkill -f spring-boot:run"));
+}
+
+#[test]
+fn natural_exit_near_a_kill_still_wakes() {
+    // The report-saver probe: `mvn test` exiting 0 beside a pkill must NOT be
+    // attributed — its results owe a wake.
+    let (reg, token) = setup(8);
+    let id = running_task(&reg, token.clone(), "mvn -o test");
+    reg.note_kill_command("pkill -f spring-boot:run"); // no pattern match → no witness
+    reg.finish(&id, Some(0), false);
+
+    let snap = reg.snapshot(&id).unwrap();
+    assert!(
+        !snap.stopped_by_agent,
+        "clean exit must never be attributed"
+    );
+}
+
+#[test]
+fn clean_exit_with_witness_still_wakes() {
+    // Witness alone is not enough: shape gate 3 must hold.
+    let (reg, token) = setup(8);
+    let id = running_task(&reg, token.clone(), "mvn -o spring-boot:run");
+    reg.note_kill_command("pkill -f spring-boot:run");
+    reg.finish(&id, Some(0), false); // clean exit despite the witness
+
+    let snap = reg.snapshot(&id).unwrap();
+    assert!(!snap.stopped_by_agent, "exit 0 is not a kill");
+}
+
+#[test]
+fn signal_stop_without_witness_still_wakes() {
+    // OOM/external kill with no kill-class command → report normally.
+    let (reg, token) = setup(8);
+    let id = running_task(&reg, token.clone(), "mvn -o spring-boot:run");
+    reg.finish(&id, None, true);
+
+    let snap = reg.snapshot(&id).unwrap();
+    assert!(!snap.stopped_by_agent, "no witness → no attribution");
+}
+
+#[test]
+fn stale_witness_expires() {
+    // Window gate, the real negative: a kill command from long ago cannot
+    // claim a later death (fabricated timestamps — waiting out the 60s
+    // window in-process would make this a sleep test).
+    let at = Instant::now();
+    assert!(
+        witness_window_holds(at, at),
+        "death at the kill instant is in"
+    );
+    assert!(
+        witness_window_holds(at + Duration::from_millis(100), at),
+        "100ms later is in"
+    );
+    assert!(
+        !witness_window_holds(at + KILL_ATTRIB_WINDOW + Duration::from_millis(1), at),
+        "past the window is out"
+    );
+    assert!(
+        !witness_window_holds(at, at + Duration::from_secs(1)),
+        "a witness later than the death cannot claim it"
+    );
+}
+
+#[test]
+fn crash_signals_are_not_kill_like() {
+    use std::process::Command;
+    // SIGSEGV-style death must never look like a deliberate stop: 128+11=139.
+    assert!(
+        !killed_like_code(Some(139)),
+        "segv exit code must not be kill-like"
+    );
+    assert!(
+        !killed_like_code(Some(134)),
+        "abort exit code must not be kill-like"
+    );
+    assert!(
+        !killed_like_code(Some(0)),
+        "clean exit must not be kill-like"
+    );
+    assert!(
+        !killed_like_code(Some(1)),
+        "failure exit must not be kill-like"
+    );
+    assert!(
+        killed_like_code(None),
+        "signal death (code None) is kill-like"
+    );
+    assert!(killed_like_code(Some(143)), "128+SIGTERM is kill-like");
+    assert!(killed_like_code(Some(137)), "128+SIGKILL is kill-like");
+
+    // Real process killed by SIGTERM → kill-like; exited 1 → not.
+    #[cfg(unix)]
+    {
+        let killed = Command::new("sh")
+            .arg("-c")
+            .arg("kill -TERM $$")
+            .status()
+            .unwrap();
+        assert!(killed_like_status(&killed), "SIGTERM must be kill-like");
+        let failed = Command::new("sh").arg("-c").arg("exit 1").status().unwrap();
+        assert!(!killed_like_status(&failed), "exit 1 must not be kill-like");
+    }
+}
+
+#[test]
+fn kill_class_detection_checks_segment_leaders() {
+    assert!(is_kill_class_command("pkill -f foo"));
+    assert!(is_kill_class_command("cd /x && pkill -f foo"));
+    assert!(is_kill_class_command("kill 12345"));
+    assert!(is_kill_class_command("sudo /usr/bin/killall java"));
+    assert!(!is_kill_class_command("echo pkill"));
+    assert!(!is_kill_class_command("grep kill log.txt"));
+    assert!(!is_kill_class_command("mvn -o spring-boot:run"));
+}
+
+#[test]
+fn kill_candidates_match_pattern_and_pid() {
+    let running = vec![
+        (
+            "bg_a".to_string(),
+            "mvn -o spring-boot:run".to_string(),
+            Some(111),
+        ),
+        ("bg_b".to_string(), "mvn -o test".to_string(), Some(222)),
+        (
+            "bg_c".to_string(),
+            "java -jar app.jar".to_string(),
+            Some(333),
+        ),
+    ];
+    let by_pattern = kill_candidates("pkill -f spring-boot:run", &running);
+    assert_eq!(by_pattern.len(), 1);
+    assert_eq!(by_pattern[0].0, "bg_a");
+
+    let by_pid = kill_candidates("kill 222", &running);
+    assert_eq!(by_pid.len(), 1);
+    assert_eq!(by_pid[0].0, "bg_b");
+
+    let none = kill_candidates("pkill -f nothing-matches", &running);
+    assert!(none.is_empty(), "no target match → no candidate");
+}
+
+#[test]
+fn kill_by_pid_witnesses_via_registry_pgid() {
+    // Locks the note_kill_command plumbing: the pgid must come from the
+    // registry slots (a None there silently disabled pid attribution).
+    let (reg, token) = setup(8);
+    let id = reg
+        .register("java -jar app.jar", None, token, Some(4242), 0)
         .unwrap();
-    let text = content_text(&out);
-    assert!(
-        text.contains("`wait` is only for a pty session"),
-        "the refusal must say what wait is for:\n{text:.300}"
-    );
-    assert!(
-        text.contains("read_file"),
-        "the better channel must be named:\n{text:.300}"
-    );
+    let hits = reg.note_kill_command("kill 4242");
+    assert_eq!(hits.len(), 1, "pid hit must witness: {hits:?}");
+    assert_eq!(hits[0].0, id);
+
+    reg.finish(&id, None, true);
+    assert!(reg.snapshot(&id).unwrap().stopped_by_agent, "attributed");
 }

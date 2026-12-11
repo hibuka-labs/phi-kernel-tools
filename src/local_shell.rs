@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use tokio::io::AsyncBufReadExt;
 use tokio_util::sync::CancellationToken;
 
-use crate::background_shell::{BackgroundTaskRegistry, BackgroundTaskStatus};
+use crate::background_shell::{
+    BackgroundTaskRegistry, BackgroundTaskStatus, is_kill_class_command, killed_like_status,
+};
 use crate::interaction::{PromptClass, notice_text};
 use crate::pty_task::{PromptNoticeSink, run_pty_background_task};
 use crate::spill::{SpillSink, spill_marker};
@@ -441,7 +443,16 @@ impl Tool for LocalShellTool {
             ))]);
         }
 
-        // ── Foreground path (unchanged) ─────────────────────────────
+        // ── Foreground path ─────────────────────────────────────────
+        // Kill-class command: stamp the witness on every Running bg task it
+        // may stop and name them in the result, so the model learns of its
+        // own kill in this turn (no wake turn needed for them).
+        let kill_note = match &self.registry {
+            Some(registry) if is_kill_class_command(&command) => {
+                registry.note_kill_command(&command)
+            }
+            _ => Vec::new(),
+        };
         let mut cmd = tokio::process::Command::new("sh");
         cmd.arg("-c")
             .arg(&command)
@@ -652,6 +663,17 @@ impl Tool for LocalShellTool {
         );
 
         let mut summary = format_result(&command, &stdout_buf, &stderr_buf, exit_code, false);
+        if !kill_note.is_empty() {
+            summary.push_str("\n[note] this command may stop background task(s): ");
+            summary.push_str(
+                &kill_note
+                    .iter()
+                    .map(|(id, cmd)| format!("{id} (`{}`)", cmd.trim()))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            summary.push_str(" — their exit will be attributed to it, not reported.");
+        }
         if is_sleep_poll(&command) {
             summary.push('\n');
             summary.push_str(SLEEP_POLL_HINT);
@@ -876,11 +898,12 @@ async fn run_background_task(
         }
     }
 
-    // Reap exit code
+    // Reap exit code. The exit shape rides the finish so the kill
+    // attribution can tell "stopped by a signal" from a clean exit or crash.
     match guard.child.wait().await {
         Ok(status) => {
             guard.done = true;
-            registry.finish(task_id, status.code());
+            registry.finish(task_id, status.code(), killed_like_status(&status));
         }
         Err(e) => {
             guard.done = true;

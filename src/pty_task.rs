@@ -85,7 +85,7 @@ pub(crate) async fn run_pty_background_task(
             }
             _ = exit_poll.tick() => {
                 if let Some(code) = session.try_wait_exit() {
-                    registry.finish(task_id, Some(code));
+                    registry.finish(task_id, Some(code), crate::background_shell::killed_like_code(Some(code)));
                     return;
                 }
             }

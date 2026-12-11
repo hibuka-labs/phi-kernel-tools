@@ -64,3 +64,4 @@ pub mod local_shell;
 
 #[cfg(feature = "shell")]
 pub mod background_shell;
+pub mod background_tools;
