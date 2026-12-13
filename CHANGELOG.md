@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.2] - 2026-12-13
+
+### Added
+- `write_handoff` handoff pipeline + `[ref:…]` anchor grammar
+- `extract_result_digest`: bounded excerpts of the outgoing window's results
+- `extract_artifact_index_liveness` (dead-pointer drop)
+
+### Fixed
+- Kill attribution for background-task stops
+
+
 ## [0.17.1] - 2026-12-04
 
 ### Added

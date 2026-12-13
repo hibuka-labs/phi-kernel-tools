@@ -1,6 +1,6 @@
 [package]
 name = "phi-kernel-tools"
-version = "0.17.1"
+version = "0.17.2"
 edition = "2024"
 description = "Kernel tools for phi-agent — file system, multi-agent, and shell tools"
 license = "MIT OR Apache-2.0"
@@ -18,8 +18,8 @@ context = []
 fuzzing = ["file"]
 
 [dependencies]
-agent-base = { version = "0.16.2" , path = "../agent-base"}
-agent-works = { version = "0.17.1", features = ["multi_agent"] , path = "../agent-works"}
+agent-base = { version = "0.16.3" , path = "../agent-base"}
+agent-works = { version = "0.17.2", features = ["multi_agent"] , path = "../agent-works"}
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 ignore = "0.4"
