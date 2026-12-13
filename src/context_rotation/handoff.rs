@@ -44,8 +44,21 @@ const MAX_INDEX_CHARS: usize = 2_000;
 /// Returns `None` when the window contains no work worth handing off (no
 /// tool calls and no assistant narration — e.g. a window that died to its
 /// seed).
-pub fn extract_ledger(messages: &[ChatMessage]) -> Option<String> {
-    let mut entries: Vec<String> = Vec::new();
+pub fn extract_ledger(
+    messages: &[ChatMessage],
+    window_id: usize,
+    has_history: bool,
+) -> Option<String> {
+    // Entry coordinates (§4.3: ledger entries carry `[id N]`) point at the
+    // RESULT message — that is the body `history(op=read)` returns.
+    let mut result_index: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for (i, msg) in messages.iter().enumerate() {
+        if let ChatMessage::Tool { tool_call_id, .. } = msg {
+            result_index.insert(tool_call_id.clone(), i);
+        }
+    }
+    let mut entries: Vec<(String, Option<usize>)> = Vec::new();
     let mut narration: Option<String> = None;
 
     for msg in messages {
@@ -65,9 +78,9 @@ pub fn extract_ledger(messages: &[ChatMessage]) -> Option<String> {
             if let Some(calls) = tool_calls {
                 for call in calls {
                     if let Some(entry) = ledger_entry(&call.name, &call.arguments)
-                        && !entries.contains(&entry)
+                        && !entries.iter().any(|(e, _)| e == &entry)
                     {
-                        entries.push(entry);
+                        entries.push((entry, result_index.get(&call.id).copied()));
                     }
                 }
             }
@@ -93,29 +106,40 @@ pub fn extract_ledger(messages: &[ChatMessage]) -> Option<String> {
     // what MAX_ENTRIES intends, and the fresh window got an unclosed ledger
     // with no pointer to where the work stopped.
     let skipped = entries.len().saturating_sub(MAX_ENTRIES);
+    let has_item_anchor = entries.iter().any(|(_, idx)| idx.is_some());
     let mut narration_block = String::new();
     if let Some(text) = narration {
         narration_block.push_str("Where you left off: ");
         narration_block.push_str(&text);
         narration_block.push('\n');
     }
-    let tail = "Continue from here; re-read a file only for details this ledger lacks.\n\
-                </activity_ledger>";
+    // §4.2-2: the full recovery pointer appears ONCE at the block tail;
+    // entries carry only their short `[id N]` (B9: only when the face can
+    // cash a history read).
+    let legend = if has_item_anchor && has_history {
+        format!("Full body: history(op=read, window_id={window_id}, item_id=<id>)\n")
+    } else {
+        String::new()
+    };
+    let tail = format!(
+        "Continue from here; re-read a file only for details this ledger lacks.\n\
+         {legend}</activity_ledger>"
+    );
     // Reserve the widest omitted-line this window could print, so once the
     // real count is known the line can never push the total over the cap.
     let omitted_reserve = format!("- (+{} earlier actions omitted)\n", entries.len());
     let budget = MAX_LEDGER_CHARS
         .saturating_sub(out.chars().count())
         .saturating_sub(narration_block.chars().count())
-        .saturating_sub(tail.chars().count())
+        .saturating_sub(tail.len())
         .saturating_sub(omitted_reserve.chars().count());
 
     // Keep at least one entry even if it alone exceeds the budget, so an
     // overflowing ledger still points somewhere instead of coming back empty.
-    let mut kept: Vec<&String> = Vec::new();
+    let mut kept: Vec<&(String, Option<usize>)> = Vec::new();
     let mut used = 0usize;
     for entry in entries[skipped..].iter().rev() {
-        let cost = 3 + entry.chars().count(); // "- " + entry + "\n"
+        let cost = 3 + entry.0.chars().count() + anchor_len(entry.1); // "- "+text+anchor+"\n"
         if used + cost > budget && !kept.is_empty() {
             break;
         }
@@ -128,14 +152,25 @@ pub fn extract_ledger(messages: &[ChatMessage]) -> Option<String> {
     if omitted > 0 {
         out.push_str(&format!("- (+{omitted} earlier actions omitted)\n"));
     }
-    for entry in kept {
+    for (text, idx) in kept {
         out.push_str("- ");
-        out.push_str(entry);
+        out.push_str(text);
+        if let Some(id) = idx {
+            out.push_str(&format!(" [id {id}]"));
+        }
         out.push('\n');
     }
     out.push_str(&narration_block);
-    out.push_str(tail);
+    out.push_str(&tail);
     Some(out)
+}
+
+/// Rendered length of an entry's short anchor.
+fn anchor_len(idx: Option<usize>) -> usize {
+    match idx {
+        Some(id) => 4 + id.to_string().len(), // " [id N]"
+        None => 0,
+    }
 }
 
 /// Extract the artifact index (M3c, action-executor-design §6.1) from an
@@ -154,7 +189,19 @@ pub fn extract_ledger(messages: &[ChatMessage]) -> Option<String> {
 /// arrive as shape-A user messages and tool results alike. Returns `None`
 /// when the window spilled nothing.
 pub fn extract_artifact_index(messages: &[ChatMessage]) -> Option<String> {
-    extract_artifact_index_with_caps(messages, super::anchor::AnchorCaps::FULL)
+    extract_artifact_index_with_caps(messages, super::anchor::AnchorCaps::FULL, &|_| true)
+}
+
+/// [`extract_artifact_index`] with the receiving face's cashing verbs (B9)
+/// and per-id liveness (B5): an expired artifact body makes its pointer a
+/// dead letter — the entry is dropped rather than offered. `alive` answers
+/// "does this capture id still have a body on disk".
+pub fn extract_artifact_index_liveness(
+    messages: &[ChatMessage],
+    caps: super::anchor::AnchorCaps,
+    alive: &dyn Fn(&str) -> bool,
+) -> Option<String> {
+    extract_artifact_index_with_caps(messages, caps, alive)
 }
 
 /// [`extract_artifact_index`] with the receiving face's cashing verbs (B9):
@@ -165,6 +212,7 @@ pub fn extract_artifact_index(messages: &[ChatMessage]) -> Option<String> {
 pub fn extract_artifact_index_with_caps(
     messages: &[ChatMessage],
     caps: super::anchor::AnchorCaps,
+    alive: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
     let mut entries: Vec<(String, String)> = Vec::new(); // (id, line), recency order
     for msg in messages {
@@ -173,6 +221,9 @@ pub fn extract_artifact_index_with_caps(
                 let Some((id, line)) = artifact_ref_line(line) else {
                     continue;
                 };
+                if !alive(&id) {
+                    continue; // B5: expired body — drop rather than offer
+                }
                 let line = if caps.code_cell {
                     line
                 } else {
@@ -239,7 +290,7 @@ pub fn extract_artifact_index_with_caps(
 /// One `artifact_line`-shaped line → `(id, trimmed line)`. The `obs.fetch('`
 /// tail is part of the signature: a prose mention of "artifact art_…" without
 /// the fetch instruction is not a reference line.
-fn artifact_ref_line(line: &str) -> Option<(String, String)> {
+pub(crate) fn artifact_ref_line(line: &str) -> Option<(String, String)> {
     let line = line.trim();
     let id = line.strip_prefix("artifact ")?.split_whitespace().next()?;
     if !id.starts_with("art_") || !line.contains("— obs.fetch('art_") {
@@ -277,10 +328,17 @@ fn message_texts(msg: &ChatMessage) -> Vec<&str> {
 /// of the most recent call that carried one — subsequent calls may omit the
 /// objective and lean on the tool's session memory, which a fresh window
 /// does not have, so a previously-injected `<plan>` block (the hint slot
-/// echoes it into the window) supplies the fallback. Rendered verbatim — no
-/// step-text truncation, no entry caps: unlike the ledger, the plan is the
+/// echoes it into the window) supplies the fallback. Step text runs through
+/// `normalize_step_text` (H2) and the block is capped at
+/// [`MAX_PLAN_CHARS`] (H3) — the plan is the
 /// task's spine and is never evicted. Returns the whole `<plan>` block for
 /// the hint slot and the `notes/plan_state.md` mirror.
+/// Plan block cap (digest design §7-H3): the spine is wide — a ledger
+/// multiple — but unbounded steps can evict the whole strip (§8 self-harm).
+/// Over the cap, steps drop oldest-first; `in_progress` and the objective
+/// always survive.
+pub const MAX_PLAN_CHARS: usize = 4_000;
+
 pub fn extract_plan_state(messages: &[ChatMessage]) -> Option<String> {
     use agent_base::PlanStepStatus;
 
@@ -289,24 +347,62 @@ pub fn extract_plan_state(messages: &[ChatMessage]) -> Option<String> {
     let state = super::handoff_format::plan_state(messages)?;
 
     let mut out = String::from("<plan>\n");
-    out.push_str("Standing plan (update it with update_plan as you progress):\n");
+    // H1: this is the model's OWN record, not system truth — say so at the
+    // block's own strength (the handoff block's `may lag` matches it).
+    out.push_str(
+        "Standing plan (reflects your last update_plan; may lag actual progress —\n\
+         it is your own record: judge whether it still matches reality. The ledger\n\
+         below is what actually happened):\n",
+    );
     if let Some(obj) = state.objective {
         out.push_str("Objective: ");
         out.push_str(&obj);
         out.push('\n');
     }
-    for item in state.plan {
-        let status = match item.status {
-            PlanStepStatus::Pending => "pending",
-            PlanStepStatus::InProgress => "in_progress",
-            PlanStepStatus::Completed => "completed",
-        };
-        out.push_str("- [");
-        out.push_str(status);
-        out.push_str("] ");
-        out.push_str(&item.step);
-        out.push('\n');
+    // H2: step text goes through `normalize_step_text` — the new window's
+    // <plan> shows exactly what the tool and the user saw.
+    let mut lines: Vec<(bool, String)> = state
+        .plan
+        .iter()
+        .map(|item| {
+            let status = match item.status {
+                PlanStepStatus::Pending => "pending",
+                PlanStepStatus::InProgress => "in_progress",
+                PlanStepStatus::Completed => "completed",
+            };
+            let in_progress = matches!(item.status, PlanStepStatus::InProgress);
+            (
+                in_progress,
+                format!(
+                    "- [{status}] {}\n",
+                    agent_base::normalize_step_text(&item.step)
+                ),
+            )
+        })
+        .collect();
+    // H3: cap — keep in_progress always; the rest fill newest-first, so the
+    // oldest steps are the ones that drop.
+    let mut kept: Vec<Option<String>> = vec![None; lines.len()];
+    let mut used = out.chars().count();
+    for (i, (in_progress, line)) in lines.iter().enumerate().rev() {
+        if *in_progress {
+            used += line.chars().count();
+            kept[i] = Some(line.clone());
+        }
     }
+    for (i, (in_progress, line)) in lines.iter().enumerate().rev() {
+        if *in_progress {
+            continue;
+        }
+        if used + line.chars().count() <= MAX_PLAN_CHARS {
+            used += line.chars().count();
+            kept[i] = Some(line.clone());
+        }
+    }
+    for line in kept.into_iter().flatten() {
+        out.push_str(&line);
+    }
+    lines.clear();
     out.push_str("</plan>");
     Some(out)
 }
@@ -473,7 +569,7 @@ mod tests {
                 call("edit_file", serde_json::json!({"path": "src/lib.rs"})),
             ],
         )];
-        let ledger = extract_ledger(&msgs).unwrap();
+        let ledger = extract_ledger(&msgs, 12, true).unwrap();
         assert!(ledger.contains("<activity_ledger>"));
         assert!(ledger.contains("- mapped repo structure"));
         assert!(ledger.contains("- read README.md"));
@@ -493,7 +589,7 @@ mod tests {
                 call("notes_read", serde_json::json!({"path": "thread_hint.md"})),
             ],
         )];
-        assert!(extract_ledger(&msgs).is_none());
+        assert!(extract_ledger(&msgs, 12, true).is_none());
     }
 
     #[test]
@@ -505,7 +601,7 @@ mod tests {
                 serde_json::json!({"path": "thread_hint.md", "content": "..."}),
             )],
         )];
-        let ledger = extract_ledger(&msgs).unwrap();
+        let ledger = extract_ledger(&msgs, 12, true).unwrap();
         assert!(ledger.contains("- note thread_hint.md"));
     }
 
@@ -519,7 +615,7 @@ mod tests {
                 call("read_file", serde_json::json!({"path": "src/lib.rs"})),
             ],
         )];
-        let ledger = extract_ledger(&msgs).unwrap();
+        let ledger = extract_ledger(&msgs, 12, true).unwrap();
         assert_eq!(ledger.matches("- read README.md").count(), 1);
         assert!(ledger.contains("- read src/lib.rs"));
     }
@@ -534,7 +630,7 @@ mod tests {
             ));
         }
         let msgs = vec![assistant("", calls)];
-        let ledger = extract_ledger(&msgs).unwrap();
+        let ledger = extract_ledger(&msgs, 12, true).unwrap();
         assert!(ledger.contains("earlier actions omitted"));
         // The tail (most recent) survives; the head does not.
         assert!(!ledger.contains("file_00.rs"));
@@ -561,7 +657,7 @@ mod tests {
             })
             .collect();
         let msgs = vec![assistant("改到一半，下一步接 uninstall_tests。", calls)];
-        let ledger = extract_ledger(&msgs).unwrap();
+        let ledger = extract_ledger(&msgs, 12, true).unwrap();
 
         assert!(
             ledger.chars().count() <= MAX_LEDGER_CHARS,
@@ -586,7 +682,7 @@ mod tests {
                 serde_json::json!({"command": long_cmd}),
             )],
         )];
-        let ledger = extract_ledger(&msgs).unwrap();
+        let ledger = extract_ledger(&msgs, 12, true).unwrap();
         assert!(ledger.contains("..."));
         assert!(ledger.chars().count() < 1000);
     }
@@ -600,7 +696,7 @@ mod tests {
                 serde_json::json!({"target": "something", "n": 3}),
             )],
         )];
-        let ledger = extract_ledger(&msgs).unwrap();
+        let ledger = extract_ledger(&msgs, 12, true).unwrap();
         assert!(ledger.contains("- future_tool something"));
     }
 
@@ -613,7 +709,7 @@ mod tests {
                 serde_json::json!({"task_name": "analyzer", "task": "read the code"}),
             )],
         )];
-        let ledger = extract_ledger(&msgs).unwrap();
+        let ledger = extract_ledger(&msgs, 12, true).unwrap();
         assert!(ledger.contains("- spawned sub-agent analyzer"));
     }
 
@@ -632,7 +728,7 @@ mod tests {
                 serde_json::json!({"task": "read the code"}),
             )],
         )];
-        let ledger = extract_ledger(&msgs).unwrap();
+        let ledger = extract_ledger(&msgs, 12, true).unwrap();
         assert!(
             ledger.contains("- spawned sub-agent (read the code)"),
             "{ledger}"
@@ -646,7 +742,7 @@ mod tests {
             ChatMessage::user("hi"),
             assistant("", vec![]),
         ];
-        assert!(extract_ledger(&msgs).is_none());
+        assert!(extract_ledger(&msgs, 12, true).is_none());
     }
 
     // ---- the artifact index (M3c) ----
@@ -848,8 +944,26 @@ mod tests {
         assert!(extract_plan_state(&msgs).is_none());
     }
 
+    /// Value: protects=H2 (the <plan> block shows what the tool and user
+    /// saw — `normalize_step_text`: numbering stripped, 60-char cap);
+    /// fails_when=extract renders raw step text; why_new=digest design §7-H2
+    /// superseded the old verbatim rule; seam=normalize_step_text;
+    /// no_claim=UI rendering elsewhere.
     #[test]
-    fn plan_state_step_text_is_verbatim() {
+    fn plan_step_text_is_normalized() {
+        let msgs = vec![assistant(
+            "",
+            vec![call(
+                "update_plan",
+                serde_json::json!({"plan": [{"step": "Step 3: do the thing", "status": "pending"}]}),
+            )],
+        )];
+        let plan = extract_plan_state(&msgs).unwrap();
+        assert!(
+            plan.contains("do the thing"),
+            "numbering prefix stripped: {plan}"
+        );
+        assert!(!plan.contains("Step 3"), "raw prefix must not leak");
         let long = "x".repeat(300);
         let msgs = vec![assistant(
             "",
@@ -859,7 +973,82 @@ mod tests {
             )],
         )];
         let plan = extract_plan_state(&msgs).unwrap();
-        assert!(plan.contains(&long), "step text must not be truncated");
+        assert!(!plan.contains(&long), "H2 caps step text at 60 chars");
+    }
+
+    /// Value: protects=H1 (the plan block declares itself the model's own
+    /// possibly-stale record); fails_when=the disclaimer vanishes;
+    /// why_new=digest design §7-H1; seam=block text; no_claim=model trust.
+    #[test]
+    fn plan_block_carries_staleness_disclaimer() {
+        let msgs = vec![assistant(
+            "",
+            vec![call(
+                "update_plan",
+                serde_json::json!({"objective": "obj", "plan": [{"step": "a", "status": "in_progress"}]}),
+            )],
+        )];
+        let plan = extract_plan_state(&msgs).unwrap();
+        assert!(plan.contains("your own record"), "H1 disclaimer: {plan}");
+        assert!(plan.contains("may lag"), "H1 staleness mark: {plan}");
+    }
+
+    /// Value: protects=H3 (MAX_PLAN_CHARS: steps drop oldest-first, the
+    /// objective and in_progress survive — an unbounded plan must not evict
+    /// the whole strip); fails_when=the cap eats the spine rows;
+    /// why_new=digest design §7-H3; seam=cap; no_claim=plan usefulness.
+    #[test]
+    fn plan_cap_keeps_in_progress_and_objective() {
+        let mut plan: Vec<serde_json::Value> = (0..40)
+            .map(|i| {
+                serde_json::json!({"step": format!("step {i} {}", "y".repeat(80)), "status": "completed"})
+            })
+            .collect();
+        plan.push(serde_json::json!({"step": "the current one", "status": "in_progress"}));
+        let msgs = vec![assistant(
+            "",
+            vec![call(
+                "update_plan",
+                serde_json::json!({"objective": "keep me", "plan": plan}),
+            )],
+        )];
+        let block = extract_plan_state(&msgs).unwrap();
+        assert!(block.chars().count() < MAX_PLAN_CHARS + 200, "capped");
+        assert!(block.contains("Objective: keep me"), "objective survives");
+        assert!(block.contains("the current one"), "in_progress survives");
+        assert!(
+            !block.contains("step 0 "),
+            "oldest completed step drops first"
+        );
+    }
+
+    /// Value: protects=§4.2-2 (the full recovery pointer appears exactly
+    /// once per block — entries carry only short ids); fails_when=every
+    /// entry shouts the retrieval command or the legend vanishes;
+    /// why_new=pins the cross-slot legend rule; seam=window_id;
+    /// no_claim=history behaviour.
+    #[test]
+    fn full_pointer_once_per_block() {
+        let msgs = vec![
+            ChatMessage::user("task"),
+            ChatMessage::assistant_tool_call("t1", "read_file", r#"{"path":"a.rs"}"#),
+            ChatMessage::tool("t1", "File: a.rs (lines 1-2 of 2)\n   1|x\n   2|y\n"),
+        ];
+        let ledger = extract_ledger(&msgs, 12, true).unwrap();
+        assert_eq!(ledger.matches("history(op=").count(), 1, "{ledger}");
+        assert!(
+            ledger.contains(" [id 2]"),
+            "entries carry short ids: {ledger}"
+        );
+        let digest = super::super::result_digest::extract_result_digest(
+            &msgs,
+            12,
+            true,
+            usize::MAX,
+            super::super::anchor::AnchorCaps::FULL,
+        )
+        .unwrap();
+        assert_eq!(digest.matches("history(op=").count(), 1, "{digest}");
     }
 
     /// Value: protects=B9 (no dead pointers): without `code_cell` the
@@ -883,6 +1072,7 @@ mod tests {
                 history: true,
                 code_cell: false,
             },
+            &|_| true,
         )
         .unwrap();
         assert!(!capped.contains("obs.fetch"), "no dead fetch verb");
@@ -890,6 +1080,26 @@ mod tests {
         assert!(
             capped.contains("history archive"),
             "header names the real recovery path"
+        );
+    }
+
+    /// Value: protects=B5 (an expired artifact body drops its entry — a
+    /// pointer to nothing is worse than silence); fails_when=dead ids ride;
+    /// why_new=pins §13-B5; seam=liveness callback; no_claim=store GC.
+    #[test]
+    fn expired_artifact_entries_are_dropped() {
+        let msgs = vec![ChatMessage::user(
+            "artifact art_0001 (stdout, 11 bytes): spilled — obs.fetch('art_0001') for the full body",
+        )];
+        assert!(extract_artifact_index(&msgs).is_some(), "alive: kept");
+        assert_eq!(
+            extract_artifact_index_with_caps(
+                &msgs,
+                super::super::anchor::AnchorCaps::FULL,
+                &|id| id != "art_0001"
+            ),
+            None,
+            "expired: dropped"
         );
     }
 }

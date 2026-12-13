@@ -213,7 +213,7 @@ fn split_ref_marker(item: &str) -> (String, Option<RefKind>) {
 /// Render the §8 injection block. Applies the tier-1 cap
 /// ([`MAX_SEMANTIC_CHARS`]): oldest `Decisions`/`Rejected` entries go
 /// first; Objective/Open/Next are kept (B10).
-pub fn render_block(guide: &HandoffGuide, window_id: usize) -> String {
+pub fn render_block(guide: &HandoffGuide, window_id: usize, legend: bool) -> String {
     let mut decisions = guide.decisions.clone();
     let mut rejected = guide.rejected.clone();
     loop {
@@ -235,17 +235,27 @@ pub fn render_block(guide: &HandoffGuide, window_id: usize) -> String {
             break; // still over: ship as-is, §7 may drop the whole block
         }
     }
+    let body = block_body(
+        guide.objective.as_deref(),
+        &decisions,
+        &rejected,
+        &guide.open,
+        &guide.next,
+    );
+    // §4.2-2: the full recovery pointer appears ONCE at the block tail;
+    // entries carry only their short `[id N]`. Only when the block actually
+    // has item anchors and the face can cash them (B9).
+    let legend_line = if legend {
+        format!("\nFull body: history(op=read, window_id={window_id}, item_id=<id>)")
+    } else {
+        String::new()
+    };
     format!(
         "<handoff window={window_id} source={} — your own handoff, may lag; details in history>\n\
-         {}\n</handoff>",
+         {}{}\n</handoff>",
         guide.source.as_str(),
-        block_body(
-            guide.objective.as_deref(),
-            &decisions,
-            &rejected,
-            &guide.open,
-            &guide.next
-        )
+        body,
+        legend_line
     )
 }
 
@@ -412,6 +422,14 @@ pub fn build_handoff_block(
     caps: AnchorCaps,
 ) -> Option<String> {
     let boundary = last_handoff_call_boundary(messages);
+    // The Objective chain (F4): plan.objective first. The caller passes it
+    // (the shell's plan source includes the mirror fallback); when it does
+    // not, consult the window's own update_plan state before the guide's
+    // own objective — the plan is the spine either way.
+    let plan_objective_owned = plan_objective
+        .map(str::to_string)
+        .or_else(|| plan_state(messages).and_then(|s| s.objective));
+    let plan_objective = plan_objective_owned.as_deref();
     let guide = match thread_hint_text.and_then(parse_file) {
         Some(draft) if !draft.is_empty() => HandoffGuide {
             objective: draft.objective.clone(),
@@ -461,7 +479,18 @@ pub fn build_handoff_block(
     };
     let mut guide = guide;
     guide.objective = resolve_objective(plan_objective, guide.objective.as_deref());
-    Some(render_block(&guide, window_id))
+    let has_item_anchor = [&guide.decisions, &guide.rejected, &guide.next]
+        .iter()
+        .any(|items| {
+            items
+                .iter()
+                .any(|i| matches!(i.anchor, Some(Anchor::ItemId { .. })))
+        });
+    Some(render_block(
+        &guide,
+        window_id,
+        caps.history && has_item_anchor,
+    ))
 }
 
 #[cfg(test)]
@@ -534,10 +563,17 @@ mod tests {
             }],
             source: HandoffSource::ModelNote,
         };
-        let block = render_block(&g, 12);
+        let block = render_block(&g, 12, true);
         let body_start = block.find('\n').unwrap();
         let body_end = block.rfind("\n</handoff>").unwrap();
-        assert!(block[body_start..body_end].chars().count() <= MAX_SEMANTIC_CHARS);
+        // The tail legend is scaffold (§4.2-2) — the cap governs the guide
+        // body (§3.4), not the recovery pointer line.
+        let body = block[body_start..body_end]
+            .lines()
+            .filter(|l| !l.starts_with("Full body:"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(body.chars().count() <= MAX_SEMANTIC_CHARS);
         assert!(block.contains("Objective: obj"));
         assert!(block.contains("keep me"), "Next must survive the cap");
         assert!(block.contains("d39"), "newest decision must survive");
@@ -545,7 +581,7 @@ mod tests {
         // And with everything trimmable gone, the block still ships (§7
         // handles the over-cap block at strip level).
         g.decisions.clear();
-        let block = render_block(&g, 12);
+        let block = render_block(&g, 12, true);
         assert!(block.contains("keep me"));
     }
 
@@ -667,5 +703,73 @@ mod tests {
         .expect("guide still ships");
         assert!(capped.contains("reuse OutputFmt enum"), "text survives");
         assert!(!capped.contains("[id "), "no item anchor without history");
+    }
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    /// Value: protects=B3 (anchors are session-scoped coordinates: once a
+    /// rollback removes the evidence, resolution degrades to no anchor —
+    /// never a shifted index); fails_when=a wrong index is produced;
+    /// why_new=pins §13-B3 / S7; seam=none; no_claim=rollback mechanics.
+    #[test]
+    fn anchor_downgrades_after_rollback() {
+        // The call referenced a read; "rollback" = the evidence row is gone
+        // from the slice the extractor sees.
+        let msgs = vec![ChatMessage::assistant_tool_call(
+            "h1",
+            "write_handoff",
+            "{}",
+        )];
+        let draft = HandoffDraft {
+            objective: Some("work".into()),
+            decisions: vec![("based on the read".into(), Some(RefKind::LastRead))],
+            rejected: vec![],
+            open: vec![],
+            next: vec![],
+        };
+        let block =
+            build_handoff_block(&msgs, Some(&render_file(&draft)), None, 3, AnchorCaps::FULL)
+                .expect("guide ships");
+        assert!(
+            block.contains("based on the read"),
+            "text survives: {block}"
+        );
+        assert!(!block.contains("[id "), "evidence gone → no anchor");
+        assert!(!block.contains("history(op="), "no pointer without anchors");
+    }
+
+    /// Value: protects=B7 (plan is the spine: on conflict its objective
+    /// wins and the handoff stays a possibly-lagging guide); fails_when=the
+    /// guide's objective overrides the plan; why_new=pins §13-B7 / S7;
+    /// seam=objective chain; no_claim=which is true.
+    #[test]
+    fn plan_wins_over_handoff_on_conflict() {
+        let msgs = vec![ChatMessage::assistant_tool_call(
+            "p1",
+            "update_plan",
+            r#"{"objective":"the plan says this","plan":[{"step":"a","status":"in_progress"}]}"#,
+        )];
+        let draft = HandoffDraft {
+            objective: Some("the guide says that".into()),
+            decisions: vec![],
+            rejected: vec![],
+            open: vec![],
+            next: vec![],
+        };
+        let block =
+            build_handoff_block(&msgs, Some(&render_file(&draft)), None, 5, AnchorCaps::FULL)
+                .expect("guide ships");
+        assert!(
+            block.contains("Objective: the plan says this"),
+            "plan wins: {block}"
+        );
+        assert!(
+            !block.contains("the guide says that"),
+            "guide objective is only the fallback"
+        );
+        assert!(block.contains("may lag"), "the guide says so itself");
     }
 }

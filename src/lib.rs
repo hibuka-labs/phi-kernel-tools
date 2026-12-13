@@ -64,4 +64,8 @@ pub mod local_shell;
 
 #[cfg(feature = "shell")]
 pub mod background_shell;
+// The task_output/task_cancel tools are pure query/act surfaces over the
+// shell-gated background registry (split out of `background_shell` for the
+// file-size rule) — without `shell` there is no registry to act on.
+#[cfg(feature = "shell")]
 pub mod background_tools;

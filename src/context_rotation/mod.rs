@@ -25,23 +25,26 @@ pub mod history_tool;
 pub mod history_tools;
 pub mod notes;
 pub mod notes_tools;
+pub mod result_digest;
 pub mod scope;
 pub mod write_handoff_tool;
 
 pub use anchor::{Anchor, AnchorCaps, RefKind, last_handoff_call_boundary, resolve_ref};
 pub use handoff::{
-    extract_artifact_index, extract_artifact_index_with_caps, extract_ledger, extract_plan_state,
+    extract_artifact_index, extract_artifact_index_liveness, extract_artifact_index_with_caps,
+    extract_ledger, extract_plan_state,
 };
 pub use handoff_format::{
     AnchoredItem, HandoffDraft, HandoffGuide, HandoffSource, MAX_SEMANTIC_CHARS,
     build_handoff_block, hinted_plan_objective, parse_file, plan_state, render_block, render_file,
     resolve_objective,
 };
-pub use history::{HistoryStore, read_thread_hint};
+pub use history::{HistoryStore, read_thread_hint, snapshot_thread_hint};
 pub use history_tool::HistoryTool;
 pub use history_tools::*;
 pub use notes::NotesStore;
 pub use notes_tools::*;
+pub use result_digest::{DigestEntry, DigestKind, extract_result_digest};
 pub use scope::SessionScope;
 pub use write_handoff_tool::WriteHandoffTool;
 
@@ -61,6 +64,31 @@ mod description_guard {
     /// loses its routing markers. why_new=both tool sets were collapsed and
     /// their descriptions rewritten. seam=description text; no_claim=that the
     /// two-set split is optimal, only that each tool must say when to stop.
+    /// Value: protects=§11-14 (the thread_hints snapshots are human/audit
+    /// only — no model-facing read interface); fails_when=a tool face for
+    /// hint history appears; why_new=pins S5's second acceptance;
+    /// seam=tool roster; no_claim=notes_read's incidental reachability.
+    #[test]
+    fn no_model_face_for_hint_history() {
+        let tmp = TempDir::new().unwrap();
+        let notes = create_notes_tools(Arc::new(NotesStore::new(tmp.path(), "test", "main")));
+        let history = create_history_tools(Arc::new(HistoryStore::new(tmp.path(), "test")));
+        let handoff: Vec<Box<dyn agent_base::Tool>> = vec![Box::new(WriteHandoffTool::new(
+            Arc::new(NotesStore::new(tmp.path(), "test", "main")),
+        ))];
+        for tool in notes.into_iter().chain(history).chain(handoff) {
+            let name = tool.name();
+            assert!(
+                !name.contains("thread_hints") && !name.contains("hint_history"),
+                "no dedicated face for the audit snapshots (got {name})"
+            );
+            assert!(
+                !tool.description().contains("thread_hints/"),
+                "{name} must not advertise the audit directory"
+            );
+        }
+    }
+
     #[test]
     fn rotation_tool_descriptions_route_and_do_not_shrink() {
         let tmp = TempDir::new().unwrap();

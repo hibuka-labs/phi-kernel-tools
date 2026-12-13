@@ -556,6 +556,26 @@ impl HistoryStore {
     }
 }
 
+/// Snapshot the rolling handoff note at rotation (design §3.8 / §11-14):
+/// `notes/<session>/<agent>/thread_hints/<window_id>.md`, aligned with
+/// `history/windows/NNN.jsonl`. **Human/audit only** — no model-facing tool
+/// reads these (the rolling file stays the live carrier).
+pub fn snapshot_thread_hint(
+    base_dir: &Path,
+    session_id: &str,
+    agent_name: &str,
+    window_id: usize,
+    content: &str,
+) -> std::io::Result<()> {
+    let dir = base_dir
+        .join("notes")
+        .join(session_id)
+        .join(agent_name)
+        .join("thread_hints");
+    fs::create_dir_all(&dir)?;
+    fs::write(dir.join(format!("{window_id:03}.md")), content)
+}
+
 // ── Thread Hint ─────────────────────────────────────────────────────────────
 
 /// Maximum size for thread hint injection (4 KB).

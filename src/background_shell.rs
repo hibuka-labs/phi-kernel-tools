@@ -787,7 +787,7 @@ fn kill_candidates(
 
     let hits: Vec<(String, String)> = running
         .iter()
-        .filter(|(id, cmd, pgid)| {
+        .filter(|(_, cmd, pgid)| {
             if patterns.is_empty() {
                 return true;
             }
