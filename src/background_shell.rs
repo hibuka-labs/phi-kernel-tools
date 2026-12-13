@@ -492,7 +492,11 @@ impl BackgroundTaskRegistry {
     ///
     /// `killed_like` is the exit shape at reap: `true` for a signal stop
     /// (SIGTERM/SIGKILL/…), `false` for a clean exit or a crash. It is one of
-    /// the three attribution conditions — see [`Self::attribute_stop`].
+    /// the three attribution conditions — see `Self::attribute_stop`.
+    ///
+    /// The link carries no brackets on purpose: `attribute_stop` is private,
+    /// and a public doc may not link to a private item — that link breaks
+    /// the moment the docs are built without `--document-private-items`.
     ///
     /// **Terminal-state protection**: if the task is already in a terminal
     /// state, this call is a no-op.
@@ -512,7 +516,7 @@ impl BackgroundTaskRegistry {
     /// names them so the model learns of its own kill in the same turn.
     ///
     /// The stamp is the *first* of the three attribution conditions; the
-    /// verdict lands at `finish` (see [`Self::attribute_stop`]). Stamping
+    /// verdict lands at `finish` (see `Self::attribute_stop`). Stamping
     /// Running entries only is what makes PID reuse a non-issue: the witness
     /// names the entry, never a live pid.
     pub fn note_kill_command(&self, command: &str) -> Vec<(String, String)> {

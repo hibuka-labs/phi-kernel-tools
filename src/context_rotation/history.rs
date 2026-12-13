@@ -587,11 +587,11 @@ const THREAD_HINT_TRUNCATION_MARKER: &str = "\n…[thread hint truncated]";
 
 /// Read the thread hint from notes, if it exists.
 ///
-/// Oversized hints are truncated to fit — head kept, [`THREAD_HINT_TRUNCATION_MARKER`]
-/// appended — never dropped: the hint is the fresh window's only handoff,
-/// so losing it whole starts the next window blind (session
-/// 20261204_99d7712c: a >4 KB hint was skipped and window 3 opened with no
-/// handoff at all).
+/// Oversized hints are truncated to fit — head kept, the truncation marker
+/// (`THREAD_HINT_TRUNCATION_MARKER`) appended — never dropped: the hint is
+/// the fresh window's only handoff, so losing it whole starts the next
+/// window blind (session 20261204_99d7712c: a >4 KB hint was skipped and
+/// window 3 opened with no handoff at all).
 ///
 /// Path: `~/.phimint/notes/<session_id>/<agent_name>/thread_hint.md`
 pub fn read_thread_hint(base_dir: &Path, session_id: &str, agent_name: &str) -> Option<String> {
