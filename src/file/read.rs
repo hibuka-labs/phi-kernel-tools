@@ -156,6 +156,13 @@ impl Tool for ReadTool {
         "Read"
     }
 
+    /// A reader pages in lines, not chars — clamping its budget to the
+    /// withhold threshold turns one file into a stack of slice calls (the
+    /// 2026-12-20 paging-tax incident). It keeps the full output budget.
+    fn pinned_output_budget(&self) -> bool {
+        true
+    }
+
     fn description(&self) -> &'static str {
         "Reads a file from the local filesystem.\n\n\
          - `path` is workspace-relative or absolute. `paths: [..]` reads several files in one call.\n\
