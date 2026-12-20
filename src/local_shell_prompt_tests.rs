@@ -161,7 +161,7 @@ async fn timeout_no_match_unchanged() {
         .unwrap();
     assert_eq!(
         content_text(&result),
-        "[Command Timed Out after 300ms]\ncommand: sleep 5\n[hint] Foreground sleep-polling burns a whole turn and blocks the conversation. Start the long job with background=true and let its completion notice wake you; read progress with task_output."
+        "[Command Timed Out after 300ms]\ncommand: sleep 5\n[hint] Foreground sleep-polling burns a whole turn and blocks the conversation. Start the long job with background=true and let its completion notice wake you; read progress with TaskOutput."
     );
 }
 

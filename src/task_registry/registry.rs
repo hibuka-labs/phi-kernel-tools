@@ -33,7 +33,7 @@ pub(crate) struct Slot<E: TaskEntry> {
     pub(crate) created_at: Instant,
     pub(crate) finished_at: Option<Instant>,
     /// Set when the business layer has fully consumed the task's output
-    /// (e.g. `task_output` returned the terminal result). Consumed tasks are
+    /// (e.g. `TaskOutput` returned the terminal result). Consumed tasks are
     /// GC-eligible immediately; unconsumed ones get a fallback TTL instead.
     pub(crate) consumed_at: Option<Instant>,
 }
@@ -225,7 +225,7 @@ impl<E: TaskEntry> TaskRegistry<E> {
     }
 
     /// Marks a task's output as consumed by the business layer (e.g. a
-    /// successful `task_output` retrieval). Idempotent.
+    /// successful `TaskOutput` retrieval). Idempotent.
     ///
     /// Only terminal tasks can be consumed: a partial (still-running) read
     /// must not make a live daemon GC-eligible. Returns `true` if the task

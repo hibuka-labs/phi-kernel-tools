@@ -1,4 +1,4 @@
-//! `view_image` unit face: type-by-magic, the metadata line, the base64
+//! `ViewImage` unit face: type-by-magic, the metadata line, the base64
 //! handoff into the vision channel, and the capability degradation.
 
 use std::path::PathBuf;

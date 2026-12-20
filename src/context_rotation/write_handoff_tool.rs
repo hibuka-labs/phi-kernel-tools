@@ -1,10 +1,10 @@
-//! `write_handoff` — the structured handoff writer (design §3.6 落点 3,
+//! `WriteHandoff` — the structured handoff writer (design §3.6 落点 3,
 //! review F1: the ONE structured write path for the semantic guide).
 //!
 //! The tool owns the format contract: the model fills semantics, the tool
 //! validates refs and renders the fixed-section carrier to
 //! `notes/thread_hint.md` (same file `read_thread_hint` injects). Writing
-//! that file by hand via `notes_write` still works — it is the explicit
+//! that file by hand via `NotesWrite` still works — it is the explicit
 //! degraded path: no fixed sections → the mechanical floor takes over.
 
 use std::sync::Arc;
@@ -39,7 +39,7 @@ impl WriteHandoffTool {
 #[async_trait]
 impl Tool for WriteHandoffTool {
     fn name(&self) -> &'static str {
-        "write_handoff"
+        "WriteHandoff"
     }
 
     fn description(&self) -> &'static str {

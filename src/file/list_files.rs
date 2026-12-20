@@ -120,7 +120,7 @@ impl ListFilesTool {
 #[async_trait]
 impl Tool for ListFilesTool {
     fn name(&self) -> &'static str {
-        "list_files"
+        "ListFiles"
     }
 
     fn description(&self) -> &'static str {
@@ -337,7 +337,7 @@ impl Tool for ListFilesTool {
             recursive = recursive,
             pattern = ?pattern,
             limit_reached = limit_reached,
-            "list_files"
+            "ListFiles"
         );
 
         Ok(vec![Content::text(summary)])
@@ -676,7 +676,7 @@ mod tests {
     #[tokio::test]
     async fn test_name_and_definition() {
         let tool = ListFilesTool::new(PathBuf::from("/tmp"));
-        assert_eq!(tool.name(), "list_files");
+        assert_eq!(tool.name(), "ListFiles");
 
         assert_eq!(tool.schema()["type"], "object");
     }
@@ -685,7 +685,7 @@ mod tests {
     async fn test_metadata() {
         let tool = ListFilesTool::new(PathBuf::from("/tmp"));
         let meta = tool.metadata();
-        assert_eq!(meta.name, "list_files");
+        assert_eq!(meta.name, "ListFiles");
         assert_eq!(meta.origin, "phi-kernel-tools");
         assert!(!meta.description.is_empty());
     }

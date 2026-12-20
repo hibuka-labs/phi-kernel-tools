@@ -121,7 +121,7 @@ const WATCHDOG_SLACK_MS: u64 = 5_000;
 /// Guidance appended to foreground results when the command is a sleep-poll.
 const SLEEP_POLL_HINT: &str = "[hint] Foreground sleep-polling burns a whole turn and blocks the \
 conversation. Start the long job with background=true and let its completion notice wake you; \
-read progress with task_output.";
+read progress with TaskOutput.";
 
 /// True when a command's first word is `sleep` — the "wait by blocking a turn"
 /// anti-pattern (`sleep 300; tail log`). Hint-only: `sleep` inside real scripts
@@ -142,7 +142,7 @@ pub(crate) const MARKER: &str = "...[output truncated]";
 ///
 /// Compile/test errors cluster at the *end* of a command's output, while listing
 /// output is meaningful at the *start*, so both ends survive and the elided
-/// middle is marked. This mirrors `read_file`/`list_files`: the tool
+/// middle is marked. This mirrors `read_file`/`ListFiles`: the tool
 /// self-truncates so the engine's hard reject never fires for a noisy command.
 pub(crate) fn truncate_output(s: &str, max_chars: Option<usize>) -> String {
     truncate_with_marker(s, max_chars, MARKER)
@@ -208,7 +208,7 @@ impl Tool for LocalShellTool {
     fn description(&self) -> &'static str {
         "Run a command and return its output (shown to you, not the user).\n\
          Routing: file reads go to `Read`, file changes to `Edit` (sed -i, tee and redirections write bytes you cannot see — never edit here), loops or long scripts to `Cell`; a single command or one pipeline stays here.\n\
-         - timeout_ms: default 120000 in foreground (max 600000); background default 0 = never kill.\n         - background: true runs detached across turns — its exit re-invokes you; do not poll its output. Foreground `sleep` is blocked; never wait by sleeping — background the job instead.\n         - pty: true (background only) gives a terminal for interactive programs (ssh, REPLs, installers); task_input answers prompts.\n         - `cd` carries over only after a successful command ending in that directory; env vars and functions do not persist (each shell starts from the user's profile).\n         - A zero exit code means the command finished, not that it did what you meant."
+         - timeout_ms: default 120000 in foreground (max 600000); background default 0 = never kill.\n         - background: true runs detached across turns — its exit re-invokes you; do not poll its output. Foreground `sleep` is blocked; never wait by sleeping — background the job instead.\n         - pty: true (background only) gives a terminal for interactive programs (ssh, REPLs, installers); TaskInput answers prompts.\n         - `cd` carries over only after a successful command ending in that directory; env vars and functions do not persist (each shell starts from the user's profile).\n         - A zero exit code means the command finished, not that it did what you meant."
     }
 
     fn schema(&self) -> Value {
@@ -396,7 +396,7 @@ impl Tool for LocalShellTool {
                         "background": true,
                         "pty": true,
                         "task_id": task_id,
-                        "message": "Command started under a PTY. Read the screen with task_output; answer prompts with task_input."
+                        "message": "Command started under a PTY. Read the screen with TaskOutput; answer prompts with TaskInput."
                     })
                 ))]);
             }
@@ -431,7 +431,7 @@ impl Tool for LocalShellTool {
                 json!({
                     "background": true,
                     "task_id": task_id,
-                    "message": "Command started in background. Use task_output to check."
+                    "message": "Command started in background. Use TaskOutput to check."
                 })
             ))]);
         }

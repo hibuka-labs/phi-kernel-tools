@@ -3,10 +3,10 @@
 //! §4).
 //!
 //! Three coordinate types ([`Anchor`]) plus the relative-reference enum
-//! ([`RefKind`]) that `write_handoff` accepts instead of raw message
+//! ([`RefKind`]) that `WriteHandoff` accepts instead of raw message
 //! indices: models name *the kind of evidence*, and [`resolve_ref`] maps it
 //! to a message index at extraction time — always scanning backward from
-//! the `write_handoff` call itself, so work done after the call can never
+//! the `WriteHandoff` call itself, so work done after the call can never
 //! re-anchor a decision (§11-8 / review F3).
 
 use agent_base::types::ChatMessage;
@@ -35,7 +35,7 @@ impl Anchor {
     }
 }
 
-/// The relative-reference enum `write_handoff` accepts (§3.6). The model
+/// The relative-reference enum `WriteHandoff` accepts (§3.6). The model
 /// never writes an index — only the kind of its most recent evidence.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RefKind {
@@ -104,7 +104,7 @@ fn is_tool_named(msg: &ChatMessage, names: &[&str]) -> bool {
 /// Resolve one relative ref to a message index: the **newest matching
 /// message strictly before `boundary`**.
 ///
-/// `boundary` is the index of the `write_handoff` call message itself —
+/// `boundary` is the index of the `WriteHandoff` call message itself —
 /// ref semantics are "as of the call", so activity after the call can
 /// never silently re-anchor a decision (review F3). `None` = no such
 /// evidence before the boundary; the caller degrades to no-anchor.
@@ -128,7 +128,7 @@ pub fn resolve_ref(kind: RefKind, messages: &[ChatMessage], boundary: usize) -> 
         .map(|(i, _)| i)
 }
 
-/// Index of the last `write_handoff` call's own message — the ref
+/// Index of the last `WriteHandoff` call's own message — the ref
 /// resolution boundary. `None` when the guide came from the free-text
 /// fallback path (refs then degrade to no-anchor).
 pub fn last_handoff_call_boundary(messages: &[ChatMessage]) -> Option<usize> {
@@ -144,7 +144,7 @@ pub fn last_handoff_call_boundary(messages: &[ChatMessage]) -> Option<usize> {
             else {
                 return false;
             };
-            calls.iter().any(|c| c.name == "write_handoff")
+            calls.iter().any(|c| c.name == "WriteHandoff")
         })
         .map(|(i, _)| i)
 }
@@ -155,7 +155,7 @@ pub fn last_handoff_call_boundary(messages: &[ChatMessage]) -> Option<usize> {
 /// verb exists; otherwise the entry degrades to plain text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AnchorCaps {
-    /// `history` / `notes_read` mounted — item `[id N]` anchors are cashable.
+    /// `History` / `NotesRead` mounted — item `[id N]` anchors are cashable.
     pub history: bool,
     /// `code_cell` mounted — artifact anchors are cashable
     /// (`obs.fetch('<id>')` is a code_cell Python API, not a chat tool).
@@ -211,7 +211,7 @@ mod tests {
         let msgs = vec![
             user("task"),
             read_result(), // index 1 — the evidence the ref means
-            ChatMessage::assistant_tool_call("c1", "write_handoff", "{}"),
+            ChatMessage::assistant_tool_call("c1", "WriteHandoff", "{}"),
             read_result(), // index 3 — post-call activity, must NOT win
         ];
         let boundary = last_handoff_call_boundary(&msgs).unwrap();

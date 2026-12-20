@@ -1,6 +1,6 @@
-//! `task_input` — send input to a running PTY task.
+//! `TaskInput` — send input to a running PTY task.
 //!
-//! The model sees a blocked interactive prompt through `task_output`'s
+//! The model sees a blocked interactive prompt through `TaskOutput`'s
 //! `[waiting for input]` block, decides what to answer (the "AI reads the
 //! screen" main path), and sends it here. The answer policy sits on top:
 //!
@@ -38,7 +38,7 @@ use crate::task_registry::TaskStatus;
 /// cancel token first, then the interaction watchdog.
 const INTERACT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
-/// `task_input` — feed a running PTY task's terminal.
+/// `TaskInput` — feed a running PTY task's terminal.
 #[derive(Clone)]
 pub struct TaskInputTool {
     registry: Arc<BackgroundTaskRegistry>,
@@ -148,12 +148,12 @@ enum Consent {
 #[async_trait]
 impl Tool for TaskInputTool {
     fn name(&self) -> &'static str {
-        "task_input"
+        "TaskInput"
     }
 
     fn description(&self) -> &'static str {
         "Send input to a running PTY task (from execute_command with pty: true).\n\
-         Use it to answer an interactive prompt reported by task_output's `[waiting for input]` block:\n\
+         Use it to answer an interactive prompt reported by TaskOutput's `[waiting for input]` block:\n\
          look at the screen tail, decide the answer by task intent (y/n, a menu number, a key), and send it.\n\
          Exactly one of `text` (include \\n explicitly when the program reads a line) or `key`.\n\
          Passwords, 2FA codes and SSH host-key confirmations are NEVER accepted here — they return\n\
@@ -299,7 +299,7 @@ impl Tool for TaskInputTool {
                     Some(Consent::Denied) | None => "",
                 };
                 Ok(vec![Content::text(format!(
-                    "sent {} to task {}{approved_by} — read the response with task_output.",
+                    "sent {} to task {}{approved_by} — read the response with TaskOutput.",
                     input.action_repr(),
                     task_id
                 ))])

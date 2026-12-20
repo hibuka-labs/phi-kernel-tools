@@ -670,7 +670,7 @@ mod tests {
         let store = Arc::new(HistoryStore::new(tmp.path(), "test"));
         let tools = create_history_tools(store);
         let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
-        assert_eq!(names, vec!["history"]);
+        assert_eq!(names, vec!["History"]);
     }
 
     /// LLM tool-name wire contract: every provider rejects a `tools[].name`

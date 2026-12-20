@@ -83,8 +83,8 @@ Optionally give it a short unique name in `task_name` — a label like\n\
 `task_name` names the agent, `task` is what it does. Omit `task_name`\n\
 and a short name is derived from `task` automatically.\n\
 Spawning does not block you: keep working and check on it later with\n\
-`list_agents` (status, elapsed time, tool calls). A sub-agent runs until\n\
-its report is ready; if one looks stuck, `close_agent` stops it.\n\
+`ListAgents` (status, elapsed time, tool calls). A sub-agent runs until\n\
+its report is ready; if one looks stuck, `CloseAgent` stops it.\n\
 Omit `tools` for read-only research tasks (the default).\n\
 Request \"write\" only when the task must edit files or run\n\
 commands; use a preset name (researcher/coder/reviewer/tester)\n\
@@ -277,7 +277,7 @@ impl TypedTool for SpawnAgentTool {
     type Output = SpawnAgentOutput;
 
     fn name(&self) -> &'static str {
-        "spawn_agent"
+        "SpawnAgent"
     }
 
     fn description(&self) -> &'static str {

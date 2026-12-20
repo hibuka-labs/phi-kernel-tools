@@ -126,7 +126,7 @@ impl PromptPolicy {
 }
 
 /// What the caller wants to send to the task's terminal — the wire union of
-/// `task_input`'s `text` / `key` (key names are [`KEY_NAMES`]).
+/// `TaskInput`'s `text` / `key` (key names are [`KEY_NAMES`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendInput {
     /// Literal text; a trailing newline must be included explicitly.
@@ -163,7 +163,7 @@ impl SendInput {
     }
 }
 
-/// Wire names of the `key` enum in `task_input`'s schema. Kept here so the
+/// Wire names of the `key` enum in `TaskInput`'s schema. Kept here so the
 /// schema, [`SendInput::wire_bytes`] and the tests share one vocabulary.
 pub const KEY_NAMES: [&str; 9] = [
     "enter", "tab", "up", "down", "left", "right", "ctrl_c", "ctrl_d", "escape",

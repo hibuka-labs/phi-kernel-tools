@@ -1,4 +1,4 @@
-//! `task_input` policy tests — effects level: what actually left the tool
+//! `TaskInput` policy tests — effects level: what actually left the tool
 //! (bytes to the terminal, consent asks), not what the result text claims.
 
 use std::sync::atomic::Ordering;

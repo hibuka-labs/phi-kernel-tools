@@ -1,7 +1,7 @@
 //! Cross-platform path display helpers.
 //!
 //! Windows path separators (`\`) leak into every tool result the model
-//! reads: a `list_files` line reads `src\main.rs` on Windows and
+//! reads: a `ListFiles` line reads `src\main.rs` on Windows and
 //! `src/main.rs` on Unix, and a notes listing reads `notes\a.md`. A model
 //! that learned the separator from one platform then reads the other
 //! wrong — and the agent-facing contract should be one shape everywhere.

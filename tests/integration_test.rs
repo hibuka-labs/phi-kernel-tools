@@ -103,19 +103,19 @@ async fn test_inject_multi_agent_tools_via_factory() {
 
     let names = registered_tool_names(&runtime);
     assert!(
-        names.contains(&"spawn_agent".to_string()),
+        names.contains(&"SpawnAgent".to_string()),
         "spawn_agent should be registered"
     );
     assert!(
-        names.contains(&"send_message".to_string()),
+        names.contains(&"SendMessage".to_string()),
         "send_message should be registered"
     );
     assert!(
-        names.contains(&"list_agents".to_string()),
+        names.contains(&"ListAgents".to_string()),
         "list_agents should be registered"
     );
     assert!(
-        names.contains(&"close_agent".to_string()),
+        names.contains(&"CloseAgent".to_string()),
         "close_agent should be registered"
     );
     // followup_task is deprecated and no longer registered (§8.3); its
@@ -149,7 +149,7 @@ async fn test_builder_without_factory_has_no_multi_agent_tools() {
         .unwrap();
 
     let names = registered_tool_names(&runtime);
-    assert!(!names.contains(&"spawn_agent".to_string()));
+    assert!(!names.contains(&"SpawnAgent".to_string()));
     assert_eq!(names.len(), 0, "Expected 0 tools when no factory is set");
 }
 
@@ -175,10 +175,10 @@ async fn test_create_all_tools_returns_four_distinct_tools() {
     assert_eq!(tools.len(), 4);
 
     let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
-    assert!(names.contains(&"spawn_agent"));
-    assert!(names.contains(&"send_message"));
-    assert!(names.contains(&"list_agents"));
-    assert!(names.contains(&"close_agent"));
+    assert!(names.contains(&"SpawnAgent"));
+    assert!(names.contains(&"SendMessage"));
+    assert!(names.contains(&"ListAgents"));
+    assert!(names.contains(&"CloseAgent"));
 }
 
 /// Compat red line (§12 stage 3): the exact wire format phimint's decompose
@@ -205,7 +205,7 @@ async fn phimint_legacy_wire_shape_spawns_end_to_end() {
     let tools = multi_agent::create_all_tools(rt.clone(), std::env::current_dir().unwrap());
     let spawn = tools
         .iter()
-        .find(|t| t.name() == "spawn_agent")
+        .find(|t| t.name() == "SpawnAgent")
         .expect("spawn_agent in factory");
 
     // Byte-for-byte the new minimal wire shape: task_name + task carry
@@ -251,5 +251,5 @@ async fn test_multi_agent_disabled_does_not_register_tools() {
         .unwrap();
 
     let names = registered_tool_names(&runtime);
-    assert!(!names.contains(&"spawn_agent".to_string()));
+    assert!(!names.contains(&"SpawnAgent".to_string()));
 }

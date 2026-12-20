@@ -1,4 +1,4 @@
-//! Background-task tools: `task_output` / `task_cancel`.
+//! Background-task tools: `TaskOutput` / `TaskCancel`.
 //!
 //! Split out of `background_shell` (which owns the registry and the
 //! attribution bookkeeping) so neither side grows past the file-size rule.
@@ -19,7 +19,7 @@ use crate::local_shell::{MARKER, truncate_with_marker};
 use crate::spill::{SpillSink, spill_marker};
 use crate::task_registry::TaskStatus;
 
-/// `task_output` — query or wait for a background task's result.
+/// `TaskOutput` — query or wait for a background task's result.
 #[derive(Clone)]
 pub struct TaskOutputTool {
     registry: Arc<BackgroundTaskRegistry>,
@@ -56,7 +56,7 @@ impl TaskOutputTool {
 }
 
 /// The `[waiting for input]` block when a live task is blocked on a detected
-/// prompt — `task_output`'s early return (a terminal task renders its status
+/// prompt — `TaskOutput`'s early return (a terminal task renders its status
 /// instead, even if the tail still shows a stale prompt).
 fn waiting_block(snap: &BackgroundTaskSnapshot) -> Option<String> {
     if snap.status.is_terminal() {
@@ -71,7 +71,7 @@ fn format_status(snap: &BackgroundTaskSnapshot, max_chars: Option<usize>, marker
     let elapsed_ms = snap.started_at.elapsed().as_millis();
     // Two payload fields must fit the engine's output budget together with the
     // JSON envelope — self-truncate like `Shell`, or the pipeline
-    // hard-rejects the whole result (session 20261018_7844215b: `task_output`
+    // hard-rejects the whole result (session 20261018_7844215b: `TaskOutput`
     // died as `ToolOutputTooLarge` on a fat fan-in notice).
     let field_budget = max_chars.map(|m| (m / 2).saturating_sub(256));
     let trim = |s: &str| -> String { truncate_with_marker(s, field_budget, marker) };
@@ -158,14 +158,14 @@ fn render_status(
 #[async_trait]
 impl Tool for TaskOutputTool {
     fn name(&self) -> &'static str {
-        "task_output"
+        "TaskOutput"
     }
 
     fn description(&self) -> &'static str {
         "Check or wait for a background SHELL task's result. Use `wait: true` to block until completion — PTY sessions only.\n\
          For a PTY task (Shell with pty: true) the stdout field is the live terminal screen.\n\
          `wait` is refused on a non-pty background command: those report on exit (the notification wakes you) and their full output waits on disk for `Read` — polling or blocking here just burns turns.\n\
-         When the task is blocked on an interactive prompt the call returns a `[waiting for input]` block early instead of waiting — answer it with task_input.\n\
+         When the task is blocked on an interactive prompt the call returns a `[waiting for input]` block early instead of waiting — answer it with TaskInput.\n\
          Scope guard (session 20260919_f65b754c: 12 wasted polls): this only\n\
          accepts `bg_*` ids returned by `Shell` with `background: true`.\n\
          Sub-agent results are NOT fetchable here — they are pushed to you\n\
@@ -308,14 +308,14 @@ impl Tool for TaskOutputTool {
 /// tasks only, and a sub-agent's report is pushed, never fetched.
 fn not_found_message(task_id: &str) -> String {
     format!(
-        "Task {} not found. Its output was already fetched via an earlier task_output call, \n         or the entry was cleaned up ~30 minutes after completion. \
+        "Task {} not found. Its output was already fetched via an earlier TaskOutput call, \n         or the entry was cleaned up ~30 minutes after completion. \
          This registry holds background SHELL tasks only — a spawned sub-agent's \
          report is pushed to you automatically; end your turn to receive it.",
         task_id
     )
 }
 
-/// `task_cancel` — terminate a running background task.
+/// `TaskCancel` — terminate a running background task.
 #[derive(Clone)]
 pub struct TaskCancelTool {
     registry: Arc<BackgroundTaskRegistry>,
@@ -330,7 +330,7 @@ impl TaskCancelTool {
 #[async_trait]
 impl Tool for TaskCancelTool {
     fn name(&self) -> &'static str {
-        "task_cancel"
+        "TaskCancel"
     }
 
     fn description(&self) -> &'static str {
@@ -338,7 +338,7 @@ impl Tool for TaskCancelTool {
          Use it when a job is wrong, wedged, or hogging something you now need: a server on a \
          port you want, a test run that is going to fail anyway, a watcher you started before \
          the plan changed.\n\n\
-         Do NOT cancel to find out whether it finished — `task_output` says that, and a kill \
+         Do NOT cancel to find out whether it finished — `TaskOutput` says that, and a kill \
          ordered on a guess is a job you cannot get back. Do NOT cancel to undo what it did: \
          this stops the process and rolls nothing back. A build that already wrote files has \
          written them.\n\n\

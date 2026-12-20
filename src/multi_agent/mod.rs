@@ -134,7 +134,7 @@ mod tests {
     #[test]
     fn test_spawn_agent_tool_metadata() {
         let t = SpawnAgentTool::new(make_runtime(), std::env::current_dir().unwrap());
-        assert_eq!(agent_base::TypedTool::name(&t), "spawn_agent");
+        assert_eq!(agent_base::TypedTool::name(&t), "SpawnAgent");
         assert!(!agent_base::TypedTool::description(&t).is_empty());
         let schema = t.schema();
         assert_eq!(schema["type"], "object");
@@ -174,7 +174,7 @@ mod tests {
     #[test]
     fn test_send_message_tool_metadata() {
         let t = SendMessageTool::new(make_runtime());
-        assert_eq!(agent_base::TypedTool::name(&t), "send_message");
+        assert_eq!(agent_base::TypedTool::name(&t), "SendMessage");
         assert!(!agent_base::TypedTool::description(&t).is_empty());
         let schema = t.schema();
         assert_eq!(schema["type"], "object");
@@ -211,7 +211,7 @@ mod tests {
     #[test]
     fn test_list_agents_tool_metadata() {
         let t = ListAgentsTool::new(make_runtime());
-        assert_eq!(agent_base::TypedTool::name(&t), "list_agents");
+        assert_eq!(agent_base::TypedTool::name(&t), "ListAgents");
         let d = agent_base::TypedTool::description(&t);
         assert!(!d.is_empty());
         // Delivery-fact guard (session 20260904_841ed65b): the description
@@ -227,7 +227,7 @@ mod tests {
     #[test]
     fn test_close_agent_tool_metadata() {
         let t = CloseAgentTool::new(make_runtime());
-        assert_eq!(agent_base::TypedTool::name(&t), "close_agent");
+        assert_eq!(agent_base::TypedTool::name(&t), "CloseAgent");
         assert!(!agent_base::TypedTool::description(&t).is_empty());
         let schema = t.schema();
         assert!(
@@ -524,10 +524,10 @@ mod tests {
         assert_eq!(tools.len(), 4);
 
         let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
-        assert!(names.contains(&"spawn_agent"));
-        assert!(names.contains(&"send_message"));
-        assert!(names.contains(&"list_agents"));
-        assert!(names.contains(&"close_agent"));
+        assert!(names.contains(&"SpawnAgent"));
+        assert!(names.contains(&"SendMessage"));
+        assert!(names.contains(&"ListAgents"));
+        assert!(names.contains(&"CloseAgent"));
         assert!(
             !names.contains(&"followup_task"),
             "deprecated followup_task must not be in the factory (§8.3)"

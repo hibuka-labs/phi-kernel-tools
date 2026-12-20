@@ -154,12 +154,12 @@ pub fn format_waiting_block(class: &PromptClass, tail: &str) -> String {
 
 /// The `[waiting for input]` block for a live PTY task: the process is still
 /// running and blocked on the prompt — the answer goes back through
-/// `task_input`, not a re-run.
+/// `TaskInput`, not a re-run.
 pub fn format_waiting_block_for_task(class: &PromptClass, tail: &str) -> String {
     format_waiting_block_with(
         class,
         tail,
-        "the tail matches an interactive prompt and the task is blocked on it; send the answer with task_input (text or key)",
+        "the tail matches an interactive prompt and the task is blocked on it; send the answer with TaskInput (text or key)",
     )
 }
 

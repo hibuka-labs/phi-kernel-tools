@@ -269,7 +269,7 @@ impl Tool for EditTool {
 
         if !file_path.is_file() {
             let hint = if file_path.is_dir() {
-                " (it is a directory — use list_files to list its contents)"
+                " (it is a directory — use ListFiles to list its contents)"
             } else {
                 ""
             };

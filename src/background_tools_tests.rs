@@ -1,4 +1,4 @@
-//! Tests for the background-task tools (`task_output` / `task_cancel`).
+//! Tests for the background-task tools (`TaskOutput` / `TaskCancel`).
 //!
 //! Split out of `background_shell_tests.rs` with the tools themselves.
 
@@ -80,7 +80,7 @@ fn render_status_unbounded_keeps_full_output() {
     assert!(text.contains("err"), "stderr dropped:\n{text}");
 }
 
-/// The stop-attribution fact rides the terminal envelope, so a `task_output`
+/// The stop-attribution fact rides the terminal envelope, so a `TaskOutput`
 /// read names an agent kill without any wake turn (attribution design §3).
 #[test]
 fn render_status_carries_stop_attribution() {
@@ -98,7 +98,7 @@ fn render_status_carries_stop_attribution() {
     );
 }
 
-/// protects: G3b on `task_output` — a status envelope over budget spills the
+/// protects: G3b on `TaskOutput` — a status envelope over budget spills the
 /// full pre-truncation status JSON (kind `shell_output`) and the result
 /// marker names the artifact with the read_file continuation hint.
 /// fails_when: the artifact is missing or holds trimmed fields, or the marker
@@ -177,7 +177,7 @@ async fn wait_is_refused_on_a_non_pty_task() {
         "the refusal must say what wait is for:\n{text:.300}"
     );
     assert!(
-        text.contains("read_file"),
+        text.contains("`Read`"),
         "the better channel must be named:\n{text:.300}"
     );
 }

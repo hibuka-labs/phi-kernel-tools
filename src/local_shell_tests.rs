@@ -82,13 +82,13 @@ fn test_format_result_timeout() {
 #[test]
 fn test_name() {
     let tool = LocalShellTool::new(30000);
-    assert_eq!(tool.name(), "execute_command");
+    assert_eq!(tool.name(), "Shell");
 }
 
 #[test]
 fn test_definition() {
     let tool = LocalShellTool::new(30000);
-    assert_eq!(tool.name(), "execute_command");
+    assert_eq!(tool.name(), "Shell");
     assert!(tool.description().contains("shell"));
     let schema = tool.schema();
     assert_eq!(schema["type"], "object");
@@ -100,7 +100,7 @@ fn test_definition() {
 fn test_metadata() {
     let tool = LocalShellTool::new(30000);
     let meta = tool.metadata();
-    assert_eq!(meta.name, "execute_command");
+    assert_eq!(meta.name, "Shell");
     assert_eq!(meta.origin, "phi-kernel-tools");
     assert_eq!(meta.version, env!("CARGO_PKG_VERSION"));
     assert!(meta.description.contains("shell"));

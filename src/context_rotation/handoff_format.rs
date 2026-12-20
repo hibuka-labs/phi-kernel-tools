@@ -1,6 +1,6 @@
 //! The handoff carrier format — one owner for both directions (review F1).
 //!
-//! `write_handoff` renders this format to `notes/thread_hint.md`; rotation
+//! `WriteHandoff` renders this format to `notes/thread_hint.md`; rotation
 //! parses the same file back and renders the injected `<handoff>` block
 //! (§8). Section names and the `[ref:kind]` marker grammar live ONLY here
 //! and in [`super::anchor`]: render and parse must never drift, and the
@@ -31,11 +31,11 @@ const NEXT: &str = "Next:";
 /// `source=` tag).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandoffSource {
-    /// The model's own `write_handoff` output.
+    /// The model's own `WriteHandoff` output.
     ModelNote,
     /// The optional behind-the-scenes organizer (§3.6 patch lane).
     LlmOrganized,
-    /// Plan-derived floor: no handoff, only `update_plan` state.
+    /// Plan-derived floor: no handoff, only `UpdatePlan` state.
     MechanicalFloor,
 }
 
@@ -56,7 +56,7 @@ pub struct AnchoredItem {
     pub anchor: Option<Anchor>,
 }
 
-/// What `write_handoff` received — refs still unresolved (on-disk shape).
+/// What `WriteHandoff` received — refs still unresolved (on-disk shape).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HandoffDraft {
     pub objective: Option<String>,
@@ -81,7 +81,7 @@ impl HandoffDraft {
 /// The parsed-and-resolved guide (§5 `HandoffGuide`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HandoffGuide {
-    /// Fallback intent (the `write_handoff` objective field). Rendering
+    /// Fallback intent (the `WriteHandoff` objective field). Rendering
     /// prefers `plan.objective` — see [`resolve_objective`].
     pub objective: Option<String>,
     pub decisions: Vec<AnchoredItem>,
@@ -149,7 +149,7 @@ fn push_items(out: &mut String, header: &str, items: &[(String, Option<RefKind>)
 }
 
 /// Parse the carrier format back. `None` = no fixed section found (free
-/// text via `notes_write`) → the caller degrades to the mechanical floor.
+/// text via `NotesWrite`) → the caller degrades to the mechanical floor.
 ///
 /// A `[ref:...]` marker with an unknown kind is stripped and degrades to
 /// no-anchor; it never leaks into the text (§3.6 三道保险 #3).
@@ -246,7 +246,7 @@ pub fn render_block(guide: &HandoffGuide, window_id: usize, legend: bool) -> Str
     // entries carry only their short `[id N]`. Only when the block actually
     // has item anchors and the face can cash them (B9).
     let legend_line = if legend {
-        format!("\nFull body: history(op=read, window_id={window_id}, item_id=<id>)")
+        format!("\nFull body: History(op=read, window_id={window_id}, item_id=<id>)")
     } else {
         String::new()
     };
@@ -307,14 +307,14 @@ fn push_anchored(out: &mut String, header: &str, items: &[AnchoredItem]) {
 
 // ── extraction pipeline ─────────────────────────────────────────────────────
 
-/// Parsed state of the last `update_plan` call — the mechanical floor's
+/// Parsed state of the last `UpdatePlan` call — the mechanical floor's
 /// source and `extract_plan_state`'s input.
 pub struct PlanState {
     pub objective: Option<String>,
     pub plan: Vec<PlanItem>,
 }
 
-/// Last valid `update_plan` state in the window (objective inherits from
+/// Last valid `UpdatePlan` state in the window (objective inherits from
 /// previously-injected `<plan>` blocks when the calls omitted it).
 pub fn plan_state(messages: &[ChatMessage]) -> Option<PlanState> {
     let mut objective: Option<String> = None;
@@ -334,7 +334,7 @@ pub fn plan_state(messages: &[ChatMessage]) -> Option<PlanState> {
             continue;
         };
         for call in calls {
-            if call.name != "update_plan" {
+            if call.name != "UpdatePlan" {
                 continue;
             }
             // A malformed call is skipped exactly as the live tool rejects
@@ -390,7 +390,7 @@ fn anchored(
     caps: AnchorCaps,
 ) -> AnchoredItem {
     // Item anchors are only produced when the receiving face can cash them
-    // (B9): no `history`/`notes_read` → plain text, never a dead pointer.
+    // (B9): no `History`/`NotesRead` → plain text, never a dead pointer.
     let anchor = match (kind, boundary) {
         (Some(kind), Some(b)) if caps.history => {
             resolve_ref(kind, messages, b).map(|item_id| Anchor::ItemId { window_id, item_id })
@@ -406,13 +406,13 @@ fn anchored(
 /// The full handoff pipeline for one fresh window:
 ///
 /// 1. parse the carrier (free text → mechanical floor),
-/// 2. resolve `[ref:…]` backward from the LAST `write_handoff` call,
-/// 3. fall back to `update_plan` state when there is no handoff,
+/// 2. resolve `[ref:…]` backward from the LAST `WriteHandoff` call,
+/// 3. fall back to `UpdatePlan` state when there is no handoff,
 /// 4. render the §8 block with `plan.objective` first (review F4).
 ///
 /// `None` = no handoff AND no plan → inject nothing (§9-3). `window_id` is
 /// the archived window's id — the `[id N]` coordinates point into it.
-/// `caps` is the receiving face's cashing verbs (B9): without `history` the
+/// `caps` is the receiving face's cashing verbs (B9): without `History` the
 /// refs degrade to plain text.
 pub fn build_handoff_block(
     messages: &[ChatMessage],
@@ -599,7 +599,7 @@ mod tests {
     }
 
     fn assistant_plan(args: &str) -> ChatMessage {
-        ChatMessage::assistant_tool_call("p1", "update_plan", args)
+        ChatMessage::assistant_tool_call("p1", "UpdatePlan", args)
     }
 
     /// Value: protects=the mechanical floor (§9-2): no handoff →
@@ -648,7 +648,7 @@ mod tests {
                 content: "body".into(),
                 images: vec![],
             },
-            ChatMessage::assistant_tool_call("h1", "write_handoff", "{}"),
+            ChatMessage::assistant_tool_call("h1", "WriteHandoff", "{}"),
         ];
         let block = build_handoff_block(
             &msgs,
@@ -688,7 +688,7 @@ mod tests {
                 content: "body".into(),
                 images: vec![],
             },
-            ChatMessage::assistant_tool_call("h1", "write_handoff", "{}"),
+            ChatMessage::assistant_tool_call("h1", "WriteHandoff", "{}"),
         ];
         let capped = build_handoff_block(
             &msgs,
@@ -718,11 +718,7 @@ mod boundary_tests {
     fn anchor_downgrades_after_rollback() {
         // The call referenced a read; "rollback" = the evidence row is gone
         // from the slice the extractor sees.
-        let msgs = vec![ChatMessage::assistant_tool_call(
-            "h1",
-            "write_handoff",
-            "{}",
-        )];
+        let msgs = vec![ChatMessage::assistant_tool_call("h1", "WriteHandoff", "{}")];
         let draft = HandoffDraft {
             objective: Some("work".into()),
             decisions: vec![("based on the read".into(), Some(RefKind::LastRead))],
@@ -738,7 +734,7 @@ mod boundary_tests {
             "text survives: {block}"
         );
         assert!(!block.contains("[id "), "evidence gone → no anchor");
-        assert!(!block.contains("history(op="), "no pointer without anchors");
+        assert!(!block.contains("History(op="), "no pointer without anchors");
     }
 
     /// Value: protects=B7 (plan is the spine: on conflict its objective
@@ -749,7 +745,7 @@ mod boundary_tests {
     fn plan_wins_over_handoff_on_conflict() {
         let msgs = vec![ChatMessage::assistant_tool_call(
             "p1",
-            "update_plan",
+            "UpdatePlan",
             r#"{"objective":"the plan says this","plan":[{"step":"a","status":"in_progress"}]}"#,
         )];
         let draft = HandoffDraft {

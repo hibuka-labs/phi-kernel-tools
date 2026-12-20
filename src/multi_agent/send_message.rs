@@ -23,7 +23,7 @@ pub struct SendMessageOutput {
     pub delivered: bool,
 }
 
-/// The face of `send_message`.
+/// The face of `SendMessage`.
 ///
 /// Carries when to send as much as how: a follow-up that only asks for
 /// progress cannot make a child finish sooner, and the cost lands on whoever
@@ -57,7 +57,7 @@ impl TypedTool for SendMessageTool {
     type Output = SendMessageOutput;
 
     fn name(&self) -> &'static str {
-        "send_message"
+        "SendMessage"
     }
 
     fn description(&self) -> &'static str {

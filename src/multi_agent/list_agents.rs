@@ -88,7 +88,7 @@ impl TypedTool for ListAgentsTool {
     type Output = ListAgentsOutput;
 
     fn name(&self) -> &'static str {
-        "list_agents"
+        "ListAgents"
     }
 
     fn description(&self) -> &'static str {

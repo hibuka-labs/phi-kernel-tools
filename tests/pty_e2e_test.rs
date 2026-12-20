@@ -1,5 +1,5 @@
-//! PTY task surface end-to-end: `execute_command(pty:true)` → `task_output`
-//! screen + `[waiting for input]` early return → `task_input` answers → the
+//! PTY task surface end-to-end: `execute_command(pty:true)` → `TaskOutput`
+//! screen + `[waiting for input]` early return → `TaskInput` answers → the
 //! task exits 0. Spec acceptance #6, driven through the real tools.
 
 use agent_base::tool::content_text;
@@ -22,7 +22,7 @@ fn parse_json(text: &str) -> Value {
 }
 
 /// All-Auto table: this test exercises the plumbing, not the consent tiers
-/// (those are pinned by `task_input`'s unit tests).
+/// (those are pinned by `TaskInput`'s unit tests).
 fn direct_policy() -> PromptPolicy {
     PromptPolicy {
         pager: PolicyTier::Auto,
@@ -34,7 +34,7 @@ fn direct_policy() -> PromptPolicy {
 }
 
 /// protects: the PTY round trip — a blocked interactive task is observed as
-///   `[waiting for input]`, answered through `task_input`, and finishes with
+///   `[waiting for input]`, answered through `TaskInput`, and finishes with
 ///   the answer's effect visible on the screen the envelope reports.
 /// fails_when: any leg drops (no early return, the answer never reaches the
 ///   child, the envelope hides the screen, the exit code is wrong).
@@ -85,7 +85,7 @@ async fn pty_prompt_round_trip_through_the_tools() {
         "got: {waiting_text}"
     );
     assert!(
-        waiting_text.contains("task_input"),
+        waiting_text.contains("TaskInput"),
         "the block must name the answering tool: {waiting_text}"
     );
 
@@ -121,7 +121,7 @@ async fn pty_prompt_round_trip_through_the_tools() {
 
 /// protects: the surface guards — `pty` is background-only, and only PTY
 ///   tasks can receive input.
-/// fails_when: a foreground `pty: true` starts, or `task_input` feeds a plain
+/// fails_when: a foreground `pty: true` starts, or `TaskInput` feeds a plain
 ///   pipe task.
 /// no_claim: error wording beyond the fact and the fix.
 #[tokio::test]

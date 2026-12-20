@@ -50,7 +50,7 @@ pub fn extract_ledger(
     has_history: bool,
 ) -> Option<String> {
     // Entry coordinates (§4.3: ledger entries carry `[id N]`) point at the
-    // RESULT message — that is the body `history(op=read)` returns.
+    // RESULT message — that is the body `History(op=read)` returns.
     let mut result_index: std::collections::HashMap<String, usize> =
         std::collections::HashMap::new();
     for (i, msg) in messages.iter().enumerate() {
@@ -117,7 +117,7 @@ pub fn extract_ledger(
     // entries carry only their short `[id N]` (B9: only when the face can
     // cash a history read).
     let legend = if has_item_anchor && has_history {
-        format!("Full body: history(op=read, window_id={window_id}, item_id=<id>)\n")
+        format!("Full body: History(op=read, window_id={window_id}, item_id=<id>)\n")
     } else {
         String::new()
     };
@@ -323,7 +323,7 @@ fn message_texts(msg: &ChatMessage) -> Vec<&str> {
 
 /// Extract the plan state from an outgoing window's messages.
 ///
-/// `update_plan` is a display-only protocol whose calls *replace* the whole
+/// `UpdatePlan` is a display-only protocol whose calls *replace* the whole
 /// checklist, so the live plan is the last call's `plan` plus the objective
 /// of the most recent call that carried one — subsequent calls may omit the
 /// objective and lean on the tool's session memory, which a fresh window
@@ -350,7 +350,7 @@ pub fn extract_plan_state(messages: &[ChatMessage]) -> Option<String> {
     // H1: this is the model's OWN record, not system truth — say so at the
     // block's own strength (the handoff block's `may lag` matches it).
     out.push_str(
-        "Standing plan (reflects your last update_plan; may lag actual progress —\n\
+        "Standing plan (reflects your last UpdatePlan; may lag actual progress —\n\
          it is your own record: judge whether it still matches reality. The ledger\n\
          below is what actually happened):\n",
     );
@@ -425,14 +425,14 @@ fn ledger_entry(tool: &str, args_json: &str) -> Option<String> {
             str_field(&args, "command")
                 .map(|c| format!("ran `{}`", truncate_chars(&one_line(&c), 60)))?
         }
-        "repo_map" => {
+        "RepoMap" => {
             let args = parse(args_json)?;
             match str_field(&args, "path") {
                 Some(p) => format!("mapped structure of {p}"),
                 None => "mapped repo structure".to_string(),
             }
         }
-        "spawn_agent" => {
+        "SpawnAgent" => {
             let args = parse(args_json)?;
             // `task_name` is optional on the wire (derived at spawn time when
             // omitted); fall back to a truncated `task` so a spawn without an
@@ -445,7 +445,7 @@ fn ledger_entry(tool: &str, args_json: &str) -> Option<String> {
                 },
             }
         }
-        "notes_write" | "notes_append_to_file" => {
+        "NotesWrite" => {
             let args = parse(args_json)?;
             str_field(&args, "path").map(|p| format!("note {p}"))?
         }
@@ -455,7 +455,7 @@ fn ledger_entry(tool: &str, args_json: &str) -> Option<String> {
         | "history_read_item"
         | "history_search_contents"
         | "notes_list_files"
-        | "notes_read"
+        | "NotesRead"
         | "notes_search_contents" => {
             return None;
         }
@@ -544,16 +544,13 @@ mod tests {
         let msgs = vec![assistant(
             "我先看结构。",
             vec![
-                call("repo_map", serde_json::json!({})),
+                call("RepoMap", serde_json::json!({})),
                 call("Read", serde_json::json!({"path": "README.md"})),
                 call(
-                    "read_file",
+                    "Read",
                     serde_json::json!({"path": "src/main.rs", "offset": 10, "limit": 50}),
                 ),
-                call(
-                    "execute_command",
-                    serde_json::json!({"command": "cargo test --lib"}),
-                ),
+                call("Shell", serde_json::json!({"command": "cargo test --lib"})),
                 call("Edit", serde_json::json!({"path": "src/lib.rs"})),
             ],
         )];
@@ -574,7 +571,7 @@ mod tests {
             vec![
                 call("history_list_windows", serde_json::json!({})),
                 call("notes_list_files", serde_json::json!({})),
-                call("notes_read", serde_json::json!({"path": "thread_hint.md"})),
+                call("NotesRead", serde_json::json!({"path": "thread_hint.md"})),
             ],
         )];
         assert!(extract_ledger(&msgs, 12, true).is_none());
@@ -585,7 +582,7 @@ mod tests {
         let msgs = vec![assistant(
             "",
             vec![call(
-                "notes_write",
+                "NotesWrite",
                 serde_json::json!({"path": "thread_hint.md", "content": "..."}),
             )],
         )];
@@ -613,7 +610,7 @@ mod tests {
         let mut calls = Vec::new();
         for i in 0..40 {
             calls.push(call(
-                "read_file",
+                "Read",
                 serde_json::json!({"path": format!("file_{i:02}.rs")}),
             ));
         }
@@ -639,7 +636,7 @@ mod tests {
         let calls: Vec<_> = (0..30)
             .map(|i| {
                 call(
-                    "read_file",
+                    "Read",
                     serde_json::json!({"path": format!("crates/some-module/src/file_{i:02}.rs")}),
                 )
             })
@@ -665,10 +662,7 @@ mod tests {
         let long_text = "思".repeat(300);
         let msgs = vec![assistant(
             &long_text,
-            vec![call(
-                "execute_command",
-                serde_json::json!({"command": long_cmd}),
-            )],
+            vec![call("Shell", serde_json::json!({"command": long_cmd}))],
         )];
         let ledger = extract_ledger(&msgs, 12, true).unwrap();
         assert!(ledger.contains("..."));
@@ -693,7 +687,7 @@ mod tests {
         let msgs = vec![assistant(
             "",
             vec![call(
-                "spawn_agent",
+                "SpawnAgent",
                 serde_json::json!({"task_name": "analyzer", "task": "read the code"}),
             )],
         )];
@@ -712,7 +706,7 @@ mod tests {
         let msgs = vec![assistant(
             "",
             vec![call(
-                "spawn_agent",
+                "SpawnAgent",
                 serde_json::json!({"task": "read the code"}),
             )],
         )];
@@ -844,7 +838,7 @@ mod tests {
             "",
             vec![
                 call(
-                    "update_plan",
+                    "UpdatePlan",
                     serde_json::json!({
                         "objective": "Install the Casdoor authentication system",
                         "plan": [
@@ -856,7 +850,7 @@ mod tests {
                 // Follow-up calls may omit the objective (the tool remembers
                 // it) and replace the whole checklist.
                 call(
-                    "update_plan",
+                    "UpdatePlan",
                     serde_json::json!({
                         "plan": [{"step": "Wire the provider", "status": "in_progress"}],
                     }),
@@ -877,14 +871,14 @@ mod tests {
 
     #[test]
     fn plan_state_objective_falls_back_to_the_previous_hint_block() {
-        let prior_hint = "<plan>\nStanding plan (update it with update_plan as you progress):\n\
+        let prior_hint = "<plan>\nStanding plan (update it with UpdatePlan as you progress):\n\
              Objective: Ship the v2 landing page\n- [pending] a\n</plan>";
         let msgs = vec![
             ChatMessage::system(prior_hint),
             assistant(
                 "",
                 vec![call(
-                    "update_plan",
+                    "UpdatePlan",
                     serde_json::json!({
                         "plan": [{"step": "b", "status": "in_progress"}],
                     }),
@@ -905,12 +899,12 @@ mod tests {
             "",
             vec![
                 call(
-                    "update_plan",
+                    "UpdatePlan",
                     serde_json::json!({"plan": [{"step": "keep me", "status": "pending"}]}),
                 ),
                 ToolCallMessage {
                     id: "tc_bad".into(),
-                    name: "update_plan".into(),
+                    name: "UpdatePlan".into(),
                     // Truncated arguments (the mimo truncation pathology).
                     arguments: "{\"plan\": [{\"step\": \"dro".into(),
                 },
@@ -939,7 +933,7 @@ mod tests {
         let msgs = vec![assistant(
             "",
             vec![call(
-                "update_plan",
+                "UpdatePlan",
                 serde_json::json!({"plan": [{"step": "Step 3: do the thing", "status": "pending"}]}),
             )],
         )];
@@ -953,7 +947,7 @@ mod tests {
         let msgs = vec![assistant(
             "",
             vec![call(
-                "update_plan",
+                "UpdatePlan",
                 serde_json::json!({"plan": [{"step": long, "status": "pending"}]}),
             )],
         )];
@@ -969,7 +963,7 @@ mod tests {
         let msgs = vec![assistant(
             "",
             vec![call(
-                "update_plan",
+                "UpdatePlan",
                 serde_json::json!({"objective": "obj", "plan": [{"step": "a", "status": "in_progress"}]}),
             )],
         )];
@@ -993,7 +987,7 @@ mod tests {
         let msgs = vec![assistant(
             "",
             vec![call(
-                "update_plan",
+                "UpdatePlan",
                 serde_json::json!({"objective": "keep me", "plan": plan}),
             )],
         )];
@@ -1016,11 +1010,11 @@ mod tests {
     fn full_pointer_once_per_block() {
         let msgs = vec![
             ChatMessage::user("task"),
-            ChatMessage::assistant_tool_call("t1", "read_file", r#"{"path":"a.rs"}"#),
+            ChatMessage::assistant_tool_call("t1", "Read", r#"{"path":"a.rs"}"#),
             ChatMessage::tool("t1", "File: a.rs (lines 1-2 of 2)\n   1|x\n   2|y\n"),
         ];
         let ledger = extract_ledger(&msgs, 12, true).unwrap();
-        assert_eq!(ledger.matches("history(op=").count(), 1, "{ledger}");
+        assert_eq!(ledger.matches("History(op=").count(), 1, "{ledger}");
         assert!(
             ledger.contains(" [id 2]"),
             "entries carry short ids: {ledger}"
@@ -1033,7 +1027,7 @@ mod tests {
             super::super::anchor::AnchorCaps::FULL,
         )
         .unwrap();
-        assert_eq!(digest.matches("history(op=").count(), 1, "{digest}");
+        assert_eq!(digest.matches("History(op=").count(), 1, "{digest}");
     }
 
     /// Value: protects=B9 (no dead pointers): without `code_cell` the

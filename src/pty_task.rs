@@ -3,7 +3,7 @@
 //! Runs a [`LocalPty`] task inside the background-task protocol: pumps
 //! detection over the screen tail (the same dual condition as the foreground
 //! path — tail matches **and** output quiet ≥ `prompt_quiet_ms`), records the
-//! waiting-input state the `task_output` early return reads, and fires the
+//! waiting-input state the `TaskOutput` early return reads, and fires the
 //! detection notice. Timeout and cancel kill the child's process group, like
 //! every background task.
 

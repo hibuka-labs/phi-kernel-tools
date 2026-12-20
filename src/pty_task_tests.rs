@@ -162,7 +162,7 @@ async fn wait_returns_early_on_prompt_and_input_releases_it() {
         "early return is keyed on the waiting marker"
     );
 
-    // Feed the prompt exactly like `task_input` does; the task must finish.
+    // Feed the prompt exactly like `TaskInput` does; the task must finish.
     session.send_text("y\n").await.expect("send");
     let done = registry
         .wait(&id, Duration::from_secs(5))

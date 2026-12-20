@@ -78,7 +78,7 @@ pub struct ShellTaskEntry {
     /// Process-group id of the spawned child (unix only).
     child_pgid: Option<u32>,
     /// PTY session handle for `pty: true` tasks — input goes here
-    /// (`task_input`). `None` for plain pipe tasks.
+    /// (`TaskInput`). `None` for plain pipe tasks.
     session: Option<Arc<dyn TermSession>>,
     /// Set while the task is blocked on a detected interactive prompt.
     waiting_input: Option<WaitingPrompt>,
@@ -161,7 +161,7 @@ impl ShellTaskEntry {
         self
     }
 
-    /// The PTY session handle, for `task_input` sends and screen reads.
+    /// The PTY session handle, for `TaskInput` sends and screen reads.
     pub fn session(&self) -> Option<Arc<dyn TermSession>> {
         self.session.clone()
     }
@@ -270,7 +270,7 @@ pub struct BackgroundTaskSnapshot {
     pub stdout: String,
     pub stderr: String,
     pub exit_code: Option<i32>,
-    /// Whether `task_output` has already returned this task's terminal output
+    /// Whether `TaskOutput` has already returned this task's terminal output
     /// (consumed). Consumed entries are GC-eligible immediately.
     pub consumed: bool,
     /// Whether the task runs under a PTY (can receive input).
@@ -406,7 +406,7 @@ impl BackgroundTaskRegistry {
         Ok(id)
     }
 
-    /// Register a PTY task: same entry, plus the session handle `task_input`
+    /// Register a PTY task: same entry, plus the session handle `TaskInput`
     /// sends through.
     pub fn register_pty(
         &self,

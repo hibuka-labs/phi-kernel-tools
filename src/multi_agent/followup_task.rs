@@ -24,13 +24,13 @@ pub struct FollowupTaskOutput {
     pub agent_path: String,
 }
 
-/// Deprecated: use `send_message` with `trigger=true` instead.
+/// Deprecated: use `SendMessage` with `trigger=true` instead.
 ///
 /// Kept working for exactly one release (design doc §8.3): every call
 /// forwards to the runtime's task-queue path (identical semantics to
 /// `send_message(trigger=true)`) and logs a migration warning. It is no
 /// longer registered by [`create_all_tools`](super::create_all_tools).
-#[deprecated(note = "use send_message with trigger=true (design doc §8.3)")]
+#[deprecated(note = "use SendMessage with trigger=true (design doc §8.3)")]
 pub struct FollowupTaskTool {
     runtime: Arc<MultiAgentRuntime>,
 }
@@ -53,17 +53,17 @@ impl TypedTool for FollowupTaskTool {
     }
 
     fn description(&self) -> &'static str {
-        "DEPRECATED — use send_message with trigger=true instead.\n\
+        "DEPRECATED — use SendMessage with trigger=true instead.\n\
          Send a task to a sub-agent and trigger execution. Tasks run serially\n\
          inside a child (the old `interrupt` flag was a no-op and is gone)."
     }
 
     async fn call_typed(&self, args: Self::Args, _ctx: &ToolContext) -> AgentResult<Self::Output> {
         tracing::warn!(
-            "followup_task is deprecated — use send_message(trigger=true); \
+            "followup_task is deprecated — use SendMessage(trigger=true); \
              forwarding this call unchanged"
         );
-        // Same path send_message(trigger=true) takes. The old shape wrapped
+        // Same path SendMessage(trigger=true) takes. The old shape wrapped
         // errors into the output (accepted=false, "error: ..." in
         // agent_path); that behaviour is frozen for this one version — a
         // forwarding shim must not change error semantics either.

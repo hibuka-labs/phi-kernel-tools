@@ -1,4 +1,4 @@
-//! `view_image` URL face (批5 #14 AC2): the SSRF pipeline end-to-end against
+//! `ViewImage` URL face (批5 #14 AC2): the SSRF pipeline end-to-end against
 //! local fixture servers. The fixture server is loopback, reached through the
 //! `allow_loopback` TEST SEAM — every OTHER internal class (10.*, metadata
 //! endpoints, …) stays refused mid-pipeline, which is exactly what the

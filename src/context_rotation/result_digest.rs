@@ -1,7 +1,7 @@
 //! Result digest — the mechanical content layer (design:
 //! `notes/token-budget-result-digest-design.md`).
 //!
-//! The outgoing window's `read_file` / `execute_command` results ride into
+//! The outgoing window's `Read` / `Shell` results ride into
 //! the fresh window as **bounded excerpts**: reads keep their head, commands
 //! their tail, every entry says how much was omitted and carries its
 //! `[id N]` recovery coordinate. Pure text, zero LLM calls, deterministic
@@ -14,7 +14,7 @@
 //! excerpt is bounded; revisit if the risk profile changes.
 //!
 //! Excerpts never rewrite anything: full bodies stay in the archive
-//! (`history(op=read, window_id, item_id)`), and results covered by the
+//! (`History(op=read, window_id, item_id)`), and results covered by the
 //! near band are skipped entirely — one copy of a result, never two.
 
 use std::collections::HashMap;
@@ -70,7 +70,7 @@ pub struct DigestEntry {
 }
 
 /// Tool names whose results the digest carries (§4.1 whitelist of two).
-const WHITELIST: [&str; 2] = ["read_file", "execute_command"];
+const WHITELIST: [&str; 2] = ["Read", "Shell"];
 
 /// The result→tool pairing map: the engine pushes results without names
 /// (`ChatMessage::tool()` → `name: None`), so names and args come from the
@@ -139,7 +139,7 @@ fn error_stub_line(s: &str) -> Option<&str> {
 }
 
 /// `File: {path} (lines {s}-{e} of {total})` — the read result's first line
-/// (read_file.rs output shape). Returns (path, range_shown, total).
+/// (Read output shape). Returns (path, range_shown, total).
 fn parse_file_header(line: &str) -> Option<(String, String, Option<usize>)> {
     let rest = line.trim().strip_prefix("File: ")?;
     let (path, tail) = rest.split_once(" (lines ")?;
@@ -258,7 +258,7 @@ fn shape_excerpt(read: bool, body: &str, budget: usize) -> (String, usize) {
 
 /// B4: a result with pictures degrades to the family's residue line.
 fn residue_line() -> String {
-    "[an image attached earlier — call view_image(path) to re-inspect]".to_string()
+    "[an image attached earlier — call ViewImage(path) to re-inspect]".to_string()
 }
 
 fn omit_label(read: bool, body_chars: usize, body_lines: usize, excerpt: &str) -> String {
@@ -284,7 +284,7 @@ fn omit_label(read: bool, body_chars: usize, body_lines: usize, excerpt: &str) -
 /// * `band_start` — message indices `≥ band_start` rode the near band
 ///   verbatim; digest skips them (one copy of a result, never two — the
 ///   cross-layer obligation, design §10-16).
-/// * `caps` — the receiving face's cashing verbs (B9): without `history` a
+/// * `caps` — the receiving face's cashing verbs (B9): without `History` a
 ///   history pointer is a dead instruction, so the legend degrades to
 ///   re-read like an unarchived window.
 pub fn extract_result_digest(
@@ -301,7 +301,7 @@ pub fn extract_result_digest(
     for (i, msg) in messages.iter().enumerate() {
         if let ChatMessage::Tool { tool_call_id, .. } = msg
             && let Some((name, args)) = calls.get(tool_call_id)
-            && matches!(name.as_str(), "edit_file" | "write_file")
+            && matches!(name.as_str(), "Edit")
             && let Some(path) = path_arg(args)
         {
             edits.push((path, i));
@@ -335,7 +335,7 @@ pub fn extract_result_digest(
         if content.lines().any(|l| artifact_ref_line(l).is_some()) {
             continue; // §7-B3: spilled to the artifact store
         }
-        let read = name == "read_file";
+        let read = name == "Read";
         let body_chars = content.chars().count();
         let body_lines = content.lines().count();
 
@@ -461,7 +461,7 @@ fn render_block(entries: Vec<DigestEntry>, window_id: usize, archived: bool) -> 
         "<result_digest window={window_id} — excerpts, not full output; full bodies are in history>"
     );
     let legend = if archived {
-        format!("Full body: history(op=read, window_id={window_id}, item_id=<id>)")
+        format!("Full body: History(op=read, window_id={window_id}, item_id=<id>)")
     } else {
         "Full body: re-read the file or re-run the command (this window was not archived)"
             .to_string()
@@ -533,7 +533,7 @@ fn render_entry(entry: &DigestEntry) -> String {
                 None => String::new(),
             };
             format!(
-                "- read_file {path} ({}{total}){repeat} [id {}; {omit}]:",
+                "- Read {path} ({}{total}){repeat} [id {}; {omit}]:",
                 ranges.join(", "),
                 entry.item_id
             )
@@ -577,7 +577,7 @@ mod tests {
             ChatMessage::user("task"),
             call(
                 "t1",
-                "read_file",
+                "Read",
                 serde_json::json!({"path": "src/uninstall_tests.rs"}),
             ),
             result("t1", &read_body()),
@@ -592,7 +592,7 @@ mod tests {
         let block =
             extract_result_digest(&read_msgs(), 12, true, usize::MAX, AnchorCaps::FULL).unwrap();
         assert!(
-            block.contains("read_file src/uninstall_tests.rs (L330-L420 of 812)"),
+            block.contains("Read src/uninstall_tests.rs (L330-L420 of 812)"),
             "hoisted header: {block}"
         );
         assert!(
@@ -619,7 +619,7 @@ mod tests {
             ChatMessage::user("task"),
             call(
                 "t1",
-                "execute_command",
+                "Shell",
                 serde_json::json!({"command": "cargo test --release"}),
             ),
             result("t1", body),
@@ -647,7 +647,7 @@ mod tests {
             );
             msgs.push(call(
                 &format!("c{i}"),
-                "read_file",
+                "Read",
                 serde_json::json!({"path": format!("f{i}.rs")}),
             ));
             msgs.push(result(&format!("c{i}"), &body));
@@ -690,11 +690,11 @@ mod tests {
         let block =
             extract_result_digest(&read_msgs(), 12, true, usize::MAX, AnchorCaps::FULL).unwrap();
         assert_eq!(
-            block.matches("history(op=").count(),
+            block.matches("History(op=").count(),
             1,
             "one legend line only: {block}"
         );
-        assert!(block.contains("Full body: history(op=read, window_id=12, item_id=<id>)"));
+        assert!(block.contains("Full body: History(op=read, window_id=12, item_id=<id>)"));
     }
 
     /// Value: protects=§7-A4 (batch reads split per File: header, entries
@@ -706,16 +706,12 @@ mod tests {
             "File: a.rs (lines 1-2 of 2)\n   1|alpha\nFile: b.rs (lines 1-1 of 1)\n   1|beta\n";
         let msgs = vec![
             ChatMessage::user("task"),
-            call(
-                "t1",
-                "read_file",
-                serde_json::json!({"paths": ["a.rs", "b.rs"]}),
-            ),
+            call("t1", "Read", serde_json::json!({"paths": ["a.rs", "b.rs"]})),
             result("t1", body),
         ];
         let block = extract_result_digest(&msgs, 7, true, usize::MAX, AnchorCaps::FULL).unwrap();
-        assert!(block.contains("read_file a.rs"), "first file: {block}");
-        assert!(block.contains("read_file b.rs"), "second file");
+        assert!(block.contains("Read a.rs"), "first file: {block}");
+        assert!(block.contains("Read b.rs"), "second file");
         // Both entries point at the same message (pointer granularity =
         // the whole Tool message).
         assert!(
@@ -733,13 +729,13 @@ mod tests {
         for i in 0..41 {
             msgs.push(call(
                 &format!("c{i}"),
-                "read_file",
+                "Read",
                 serde_json::json!({"path": "uninstall_tests.rs"}),
             ));
             msgs.push(result(&format!("c{i}"), &read_body()));
         }
         let block = extract_result_digest(&msgs, 12, true, usize::MAX, AnchorCaps::FULL).unwrap();
-        assert_eq!(block.matches("read_file ").count(), 1, "collapsed: {block}");
+        assert_eq!(block.matches("Read ").count(), 1, "collapsed: {block}");
         assert!(block.contains("×41"), "repeat count");
     }
 
@@ -753,19 +749,19 @@ mod tests {
             ChatMessage::user("task"),
             call(
                 "t1",
-                "read_file",
+                "Read",
                 serde_json::json!({"path": "src/uninstall_tests.rs"}),
             ),
             result("t1", &read_body()),
             call(
                 "t2",
-                "read_file",
+                "Read",
                 serde_json::json!({"path": "src/uninstall_tests.rs"}),
             ),
             result("t2", body2),
         ];
         let block = extract_result_digest(&msgs, 12, true, usize::MAX, AnchorCaps::FULL).unwrap();
-        assert_eq!(block.matches("read_file ").count(), 1, "one entry: {block}");
+        assert_eq!(block.matches("Read ").count(), 1, "one entry: {block}");
         assert!(
             block.contains("L330-L420") && block.contains("L500-L510"),
             "ranges listed"
@@ -781,11 +777,11 @@ mod tests {
     fn stale_read_is_dropped_after_edit() {
         let msgs = vec![
             ChatMessage::user("task"),
-            call("r", "read_file", serde_json::json!({"path": "a.rs"})),
+            call("r", "Read", serde_json::json!({"path": "a.rs"})),
             result("r", &read_body()),
             call(
                 "e",
-                "edit_file",
+                "Edit",
                 serde_json::json!({"path": "src/uninstall_tests.rs"}),
             ),
             result("e", "ok"),
@@ -804,11 +800,7 @@ mod tests {
         let body = "artifact art_0001 (stdout, 11 bytes): first body — obs.fetch('art_0001') for the full body";
         let msgs = vec![
             ChatMessage::user("task"),
-            call(
-                "t",
-                "execute_command",
-                serde_json::json!({"command": "big"}),
-            ),
+            call("t", "Shell", serde_json::json!({"command": "big"})),
             result("t", body),
         ];
         assert_eq!(
@@ -831,15 +823,11 @@ mod tests {
         }
         let msgs = vec![
             ChatMessage::user("task"),
-            call(
-                "t",
-                "execute_command",
-                serde_json::json!({"command": "screenshot"}),
-            ),
+            call("t", "Shell", serde_json::json!({"command": "screenshot"})),
             msg,
         ];
         let block = extract_result_digest(&msgs, 12, true, usize::MAX, AnchorCaps::FULL).unwrap();
-        assert!(block.contains("view_image"), "residue line: {block}");
+        assert!(block.contains("ViewImage"), "residue line: {block}");
     }
 
     /// Value: protects=§7-G1 (no empty shells); fails_when=a block with no
@@ -861,7 +849,7 @@ mod tests {
     fn archive_failure_omits_history_pointer() {
         let block =
             extract_result_digest(&read_msgs(), 12, false, usize::MAX, AnchorCaps::FULL).unwrap();
-        assert!(!block.contains("history(op="), "no dead pointer: {block}");
+        assert!(!block.contains("History(op="), "no dead pointer: {block}");
         assert!(block.contains("re-read"), "degraded legend");
     }
 
@@ -887,7 +875,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(!block.contains("history(op="), "no dead pointer: {block}");
+        assert!(!block.contains("History(op="), "no dead pointer: {block}");
         assert!(block.contains("re-read"), "degraded legend");
     }
 
@@ -895,11 +883,11 @@ mod tests {
     fn digest_skips_near_band_results() {
         let msgs = read_msgs(); // [user, call@1, result@2]
         let all = extract_result_digest(&msgs, 12, true, usize::MAX, AnchorCaps::FULL).unwrap();
-        assert!(all.contains("read_file"), "sanity: full range digests");
+        assert!(all.contains("Read"), "sanity: full range digests");
         let skipped =
             extract_result_digest(&msgs, 12, true, 2, AnchorCaps::FULL).unwrap_or_default();
         assert!(
-            !skipped.contains("read_file"),
+            !skipped.contains("Read"),
             "band-covered result must not digest: {skipped}"
         );
         assert_eq!(

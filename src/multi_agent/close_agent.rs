@@ -24,7 +24,7 @@ pub struct CloseAgentOutput {
     pub message: String,
 }
 
-/// Pre-close warnings, computed from the facts `list_agents` already
+/// Pre-close warnings, computed from the facts `ListAgents` already
 /// exposes. Session 20260904_841ed65b: the parent closed four *healthy*
 /// done agents; the delivery gap (`pending_results`) makes that shape
 /// detectable, and the warning names what closing does and does not do.
@@ -63,7 +63,7 @@ impl TypedTool for CloseAgentTool {
     type Output = CloseAgentOutput;
 
     fn name(&self) -> &'static str {
-        "close_agent"
+        "CloseAgent"
     }
 
     fn description(&self) -> &'static str {

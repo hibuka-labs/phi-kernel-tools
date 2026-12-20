@@ -1,4 +1,4 @@
-//! `history` — one entry point over the archived context windows.
+//! `History` — one entry point over the archived context windows.
 //!
 //! Four verbs — list windows, list items, read one, search — are one question
 //! asked four ways: *what is in my past?* The store underneath is structured
@@ -52,14 +52,14 @@ impl HistoryTool {
 #[async_trait]
 impl Tool for HistoryTool {
     fn name(&self) -> &'static str {
-        "history"
+        "History"
     }
 
     fn description(&self) -> &'static str {
         "Read your own past: the context windows this conversation has already rotated out of.\n\n\
         **Looking for something this conversation already said or did? This is the tool.** A \
         claim you want to check you made, a file a tool showed you earlier, a decision that has \
-        gone missing, wording you want verbatim — all of it is here. Not in `notes_*` (that is \
+        gone missing, wording you want verbatim — all of it is here. Not in `NotesRead`/`NotesWrite` (that is \
         what you wrote going forward), and not in a grep over the working tree (that is the \
         codebase's record, not the conversation's).\n\n\
         A window that rotated is archived, not summarised: what you said and what the tools \
@@ -71,8 +71,8 @@ impl Tool for HistoryTool {
         - `read` — one message in full. Summaries are previews; this is the text.\n\
         - `search` — where a phrase appears across the archive.\n\n\
         Do NOT use it to write — this is the past and it is read-only. Notes you are carrying \
-        forward go in `notes_write`. Do NOT use it to find something in the working tree: \
-        that is `search`/`read_file`, and reading the archive to find a source file is \
+        forward go in `NotesWrite`. Do NOT use it to find something in the working tree: \
+        that is `Shell` (grep/rg) / `Read`, and reading the archive to find a source file is \
         the wrong half of the record.\n\n\
         An archived window is not a transcript of the present: it stops where the window ended. \
         And `list_items` returns previews — a preview tells you a message exists, not what it \
