@@ -1,4 +1,5 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use agent_base::{AgentResult, Content, Tool, ToolContext};
 use async_trait::async_trait;
@@ -6,6 +7,29 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::resolve_path;
+
+/// Content cap for `mode="write"` (~1 MB): refused outright, never truncated.
+const MAX_FILE_SIZE: usize = 1024 * 1024;
+
+/// Post-edit diagnostics, three states. The rule that dominates: **never
+/// report `Clean` for a file that was not actually checked** — a fake green
+/// light is worse than silence (same sin as a model-minted verify result).
+#[derive(Debug, Clone)]
+pub enum Diagnostics {
+    /// Checked, no problems.
+    Clean,
+    /// Checked, findings (already formatted for the reply).
+    Problems(String),
+    /// Not checked (no LSP for this language, probe unavailable). The
+    /// string is the reason, e.g. `no LSP for python`.
+    Unavailable(String),
+}
+
+/// Injected by the consumer (phimint wires the code-intel/LSP side); the
+/// kernel owns only the contract and the reply shape.
+pub trait DiagnosticsProbe: Send + Sync {
+    fn probe(&self, path: &Path) -> Diagnostics;
+}
 
 /// A single edit operation: replace `old_text` with `new_text`.
 ///
@@ -40,18 +64,23 @@ struct Edit {
 /// - Edits must not overlap — overlapping edits are rejected
 /// - Atomic write: content is written to a temp file then renamed
 /// - Original line endings (`\n` vs `\r\n`) are preserved
-pub struct EditFileTool {
+pub struct EditTool {
     workspace_root: PathBuf,
     /// Opt-in path confinement (see `resolve_path`): reject absolute paths and
     /// `..` escapes from `workspace_root`. Off by default.
     confined: bool,
+    /// Optional post-edit diagnostics probe (three-state contract). When
+    /// absent, the reply carries no diagnostics line at all — silence, never
+    /// a fake clean.
+    diagnostics: Option<Arc<dyn DiagnosticsProbe>>,
 }
 
-impl EditFileTool {
+impl EditTool {
     pub fn new(workspace_root: PathBuf) -> Self {
         Self {
             workspace_root,
             confined: false,
+            diagnostics: None,
         }
     }
 
@@ -60,23 +89,29 @@ impl EditFileTool {
         self.confined = true;
         self
     }
+
+    /// Attach the consumer's diagnostics probe (the LSP side lives outside
+    /// the kernel; the three-state reply contract lives here).
+    pub fn with_diagnostics(mut self, probe: Arc<dyn DiagnosticsProbe>) -> Self {
+        self.diagnostics = Some(probe);
+        self
+    }
 }
 
 #[async_trait]
-impl Tool for EditFileTool {
+impl Tool for EditTool {
     fn name(&self) -> &'static str {
-        "edit_file"
+        "Edit"
     }
 
     fn description(&self) -> &'static str {
-        "Performs exact string replacement in a file.\n\n\
-         - You must Read the file in this conversation before editing, or the call will fail.\n\
-         - `old_text` must match the file exactly, including indentation, and be unique — the edit fails otherwise.\n\
-         - Set `replace_all: true` on an edit to replace EVERY occurrence of its `old_text` instead of requiring uniqueness.\n\
-         - Multiple edits are applied to the original file (not incrementally). A failing edit leaves the file untouched — every edit is checked before anything is written.\n\
-         - Do NOT use it to create a file or replace one whole — that is `write_file`.\n\
-         - Do NOT do this through `execute_command` with `sed -i`, `tee`, or a redirection: those work on bytes you cannot see and report nothing when they write the wrong ones. This tool fails loudly instead.\n\
-         - Changing bytes does not prove the change is right: after an edit that carries behaviour, run the check that would catch it being wrong."
+        "Land a change to one file. The mode parameter picks the operation.\n\n\
+         - mode=\"replace\": exact string replacement. old_string must match the file exactly, including indentation, and appear exactly once unless replace_all is true. A failing replace leaves the file untouched.\n\
+         - mode=\"write\": write the complete file content — new files and whole-file rewrites. Creates parent directories. Content above 1 MB is refused outright.\n\
+         - mode=\"patch\": one V4A multi-file patch body (see the `patch` parameter), wrapped in `*** Begin Patch` … `*** End Patch` with Update/Add/Delete/Move ops. One call can touch several files.\n\n\
+         Every call carries `purpose`: one short line naming why this change happens.\n\n\
+         You must Read a file before replacing in it. For partial changes prefer mode=\"replace\"; reach for mode=\"write\" only to create or fully rewrite. Do NOT edit through Shell with sed -i, tee, or a redirection: those work on bytes you cannot see and report nothing when they write the wrong ones. This tool fails loudly instead.\n\
+         Changing bytes does not prove the change is right: after an edit that carries behaviour, run the check that would catch it being wrong. When language diagnostics are available they ride the reply (clean / problems / skipped — never a fake clean)."
     }
 
     fn schema(&self) -> Value {
@@ -85,34 +120,40 @@ impl Tool for EditFileTool {
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "Path to the file to edit: workspace-relative or absolute."
+                    "description": "Path to the file: workspace-relative or absolute. For mode=\"patch\", the ops carry their own paths and this field is the patch's base directory hint (optional)."
                 },
-                "edits": {
-                    "type": "array",
-                    "description": "List of edit operations. Each edit has old_text and new_text, plus optional replace_all.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "old_text": {
-                                "type": "string",
-                                "description": "The exact text to find and replace. Must appear exactly once in the file unless replace_all is true."
-                            },
-                            "new_text": {
-                                "type": "string",
-                                "description": "The replacement text."
-                            },
-                            "replace_all": {
-                                "type": "boolean",
-                                "default": false,
-                                "description": "Replace every occurrence of old_text in the file. Default: false — old_text must appear exactly once."
-                            }
-                        },
-                        "required": ["old_text", "new_text"],
-                        "additionalProperties": false
-                    }
+                "mode": {
+                    "type": "string",
+                    "enum": ["replace", "write", "patch"],
+                    "description": "'replace' = targeted find-and-replace (old_string -> new_string); 'write' = write the complete file content; 'patch' = V4A multi-file patch body."
+                },
+                "old_string": {
+                    "type": "string",
+                    "description": "mode=\"replace\": the exact text to find. Must appear exactly once unless replace_all is true."
+                },
+                "new_string": {
+                    "type": "string",
+                    "description": "mode=\"replace\": the replacement text."
+                },
+                "replace_all": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "mode=\"replace\": replace every occurrence of old_string. Default: false — old_string must appear exactly once."
+                },
+                "content": {
+                    "type": "string",
+                    "description": "mode=\"write\": the complete file content."
+                },
+                "patch": {
+                    "type": "string",
+                    "description": "mode=\"patch\": a V4A body — `*** Begin Patch` … `*** End Patch` wrapping `*** Update File: p` + hunks (`@@` hint; ` ` context, `-` delete, `+` add lines), `*** Add File: n`, `*** Delete File: o`, `*** Move File: a -> b`. Hunks match exactly; zero or multiple matches fail loudly."
+                },
+                "purpose": {
+                    "type": "string",
+                    "description": "One short line (max 200 chars) naming why this call happens. Required."
                 }
             },
-            "required": ["path", "edits"],
+            "required": ["path", "mode", "purpose"],
             "additionalProperties": false
         })
     }
@@ -130,6 +171,22 @@ impl Tool for EditFileTool {
     }
 
     async fn call(&self, args: &Value, _ctx: &ToolContext) -> AgentResult<Vec<Content>> {
+        let purpose = args
+            .get("purpose")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        if purpose.is_empty() || purpose.chars().count() > 200 {
+            return Ok(vec![Content::text(
+                "[Error]: `purpose` is required — one short line (max 200 chars) naming why this call happens."
+                    .to_string(),
+            )]);
+        }
+
+        let mode = args
+            .get("mode")
+            .and_then(Value::as_str)
+            .unwrap_or("replace");
         let path_str = args
             .get("path")
             .and_then(Value::as_str)
@@ -141,27 +198,57 @@ impl Tool for EditFileTool {
             return Ok(error_output("No file path provided.", &path_str));
         }
 
-        let edits: Vec<Edit> = match args.get("edits") {
-            Some(raw) => match serde_json::from_value(raw.clone()) {
-                Ok(edits) => edits,
-                Err(e) => {
-                    return Ok(vec![Content::text(format!(
-                        "[Error]: Failed to parse edits: {}. Expected array of {{old_text, new_text}} objects.",
-                        e
-                    ))]);
+        match mode {
+            "write" => return self.call_write(&path_str, args),
+            "patch" => return self.call_patch(args),
+            "replace" => {}
+            other => {
+                return Ok(vec![Content::text(format!(
+                    "[Error]: Unknown mode '{other}'. Use 'replace', 'write', or 'patch'."
+                ))]);
+            }
+        }
+
+        // replace mode: single old_string/new_string pair (wire shape), or a
+        // batch `edits` array (same engine, both feed Vec<Edit>).
+        let edits: Vec<Edit> = match (args.get("old_string"), args.get("new_string")) {
+            (Some(old), Some(new)) => {
+                let old_s = old.as_str().unwrap_or("").to_string();
+                if old_s.is_empty() {
+                    return Ok(vec![Content::text(
+                        "[Error]: old_string is empty — nothing to match.".to_string(),
+                    )]);
+                }
+                vec![Edit {
+                    old_text: old_s,
+                    new_text: new.as_str().unwrap_or("").to_string(),
+                    replace_all: args
+                        .get("replace_all")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                }]
+            }
+            _ => match args.get("edits") {
+                Some(raw) => match serde_json::from_value(raw.clone()) {
+                    Ok(edits) => edits,
+                    Err(e) => {
+                        return Ok(vec![Content::text(format!(
+                            "[Error]: Failed to parse edits: {}. Expected old_string/new_string (or an edits array).",
+                            e
+                        ))]);
+                    }
+                },
+                None => {
+                    return Ok(vec![Content::text(
+                        "[Error]: mode=\"replace\" needs old_string and new_string.".to_string(),
+                    )]);
                 }
             },
-            None => {
-                return Ok(vec![Content::text(
-                    "[Error]: No edits provided. Expected array of {old_text, new_text} objects."
-                        .to_string(),
-                )]);
-            }
         };
 
         if edits.is_empty() {
             return Ok(vec![Content::text(
-                "[Error]: Edits array is empty. Provide at least one edit operation.".to_string(),
+                "[Error]: No edits provided. Provide at least one replacement.".to_string(),
             )]);
         }
 
@@ -264,16 +351,221 @@ impl Tool for EditFileTool {
         tracing::info!(
             path = %path_str,
             edits = applied,
-            "edit_file"
+            "Edit"
         );
 
-        Ok(vec![
+        let mut out = vec![
             Content::text(format!(
                 "Successfully applied {} edit(s) to {}.",
                 applied, path_str
             )),
             Content::detail(serde_json::json!({ "edit_lines": edit_lines })),
-        ])
+        ];
+        if let Some(line) = self.diagnostics_line(&file_path) {
+            out.insert(1, Content::text(line));
+        }
+        Ok(out)
+    }
+}
+
+impl EditTool {
+    /// `mode="write"`: create or fully rewrite one file (parent dirs auto).
+    fn call_write(&self, path_str: &str, args: &Value) -> AgentResult<Vec<Content>> {
+        let Some(content) = args.get("content").and_then(Value::as_str) else {
+            return Ok(vec![Content::text(
+                "[Error]: mode=\"write\" needs `content`.".to_string(),
+            )]);
+        };
+        if content.len() > MAX_FILE_SIZE {
+            return Ok(vec![Content::text(format!(
+                "[Error]: Content size ({} bytes) exceeds the maximum allowed size ({} bytes / ~1 MB).",
+                content.len(),
+                MAX_FILE_SIZE
+            ))]);
+        }
+        let file_path = match resolve_path(&self.workspace_root, path_str, self.confined) {
+            Ok(p) => p,
+            Err(e) => return Ok(error_output(&format!("Path error: {}", e), path_str)),
+        };
+        if file_path.is_dir() {
+            return Ok(vec![Content::text(format!(
+                "[Error]: Path is a directory, not a file: {}",
+                path_str
+            ))]);
+        }
+        if let Some(parent) = file_path.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            return Ok(vec![Content::text(format!(
+                "[Error]: Failed to create parent directories: {}",
+                e
+            ))]);
+        }
+        let existed = file_path.exists();
+        let temp_path = temp_path_for(&file_path)?;
+        if let Err(e) = std::fs::write(&temp_path, content) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Ok(vec![Content::text(format!(
+                "[Error]: Failed to write file: {}",
+                e
+            ))]);
+        }
+        if let Err(e) = std::fs::rename(&temp_path, &file_path) {
+            let _ = std::fs::remove_file(&temp_path);
+            return Ok(vec![Content::text(format!(
+                "[Error]: Failed to save file (rename): {}",
+                e
+            ))]);
+        }
+        tracing::info!(path = %path_str, mode = "write", "Edit");
+        let mut out = vec![Content::text(format!(
+            "{} {} ({} lines).",
+            if existed { "Wrote" } else { "Created" },
+            path_str,
+            content.lines().count()
+        ))];
+        if let Some(line) = self.diagnostics_line(&file_path) {
+            out.push(Content::text(line));
+        }
+        Ok(out)
+    }
+
+    /// `mode="patch"`: one V4A body touching N files. Parse + match happen in
+    /// memory; every filesystem write lands after all matches succeed.
+    fn call_patch(&self, args: &Value) -> AgentResult<Vec<Content>> {
+        let Some(patch) = args.get("patch").and_then(Value::as_str) else {
+            return Ok(vec![Content::text(
+                "[Error]: mode=\"patch\" needs `patch`.".to_string(),
+            )]);
+        };
+        let ops = match crate::file::v4a::parse(patch) {
+            Ok(ops) => ops,
+            Err(e) => {
+                return Ok(vec![Content::text(format!(
+                    "[Error]: Bad patch body: {}",
+                    e
+                ))]);
+            }
+        };
+        if ops.is_empty() {
+            return Ok(vec![Content::text(
+                "[Error]: Patch body contains no operations.".to_string(),
+            )]);
+        }
+        let root = self.workspace_root.clone();
+        let confined = self.confined;
+        let outcomes = match crate::file::v4a::apply(&ops, |p| {
+            let fp = resolve_path(&root, p, confined).map_err(|e| format!("Path error: {}", e))?;
+            std::fs::read_to_string(&fp).map_err(|e| format!("Failed to read {}: {}", p, e))
+        }) {
+            Ok(o) => o,
+            Err(e) => return Ok(vec![Content::text(format!("[Error]: {}", e))]),
+        };
+        let (mut written, mut deleted, mut moved) = (0usize, 0usize, 0usize);
+        let mut touched: Vec<PathBuf> = Vec::new();
+        for oc in &outcomes {
+            match oc {
+                crate::file::v4a::Outcome::Write { path, content } => {
+                    let fp = match resolve_path(&self.workspace_root, path, self.confined) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return Ok(error_output(&format!("Path error: {}", e), path));
+                        }
+                    };
+                    if let Some(parent) = fp.parent()
+                        && let Err(e) = std::fs::create_dir_all(parent)
+                    {
+                        return Ok(vec![Content::text(format!(
+                            "[Error]: Failed to create parent directories: {}",
+                            e
+                        ))]);
+                    }
+                    if content.len() > MAX_FILE_SIZE {
+                        return Ok(vec![Content::text(format!(
+                            "[Error]: {} exceeds the {} bytes / ~1 MB cap.",
+                            path, MAX_FILE_SIZE
+                        ))]);
+                    }
+                    if let Err(e) = std::fs::write(&fp, content) {
+                        return Ok(vec![Content::text(format!(
+                            "[Error]: Failed to write {}: {}",
+                            path, e
+                        ))]);
+                    }
+                    written += 1;
+                    touched.push(fp);
+                }
+                crate::file::v4a::Outcome::Delete { path } => {
+                    let fp = match resolve_path(&self.workspace_root, path, self.confined) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return Ok(error_output(&format!("Path error: {}", e), path));
+                        }
+                    };
+                    if let Err(e) = std::fs::remove_file(&fp) {
+                        return Ok(vec![Content::text(format!(
+                            "[Error]: Failed to delete {}: {}",
+                            path, e
+                        ))]);
+                    }
+                    deleted += 1;
+                }
+                crate::file::v4a::Outcome::Move { from, to } => {
+                    let ff = match resolve_path(&self.workspace_root, from, self.confined) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return Ok(error_output(&format!("Path error: {}", e), from));
+                        }
+                    };
+                    let tf = match resolve_path(&self.workspace_root, to, self.confined) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return Ok(error_output(&format!("Path error: {}", e), to));
+                        }
+                    };
+                    if let Some(parent) = tf.parent()
+                        && let Err(e) = std::fs::create_dir_all(parent)
+                    {
+                        return Ok(vec![Content::text(format!(
+                            "[Error]: Failed to create parent directories: {}",
+                            e
+                        ))]);
+                    }
+                    if let Err(e) = std::fs::rename(&ff, &tf) {
+                        return Ok(vec![Content::text(format!(
+                            "[Error]: Failed to move {} -> {}: {}",
+                            from, to, e
+                        ))]);
+                    }
+                    moved += 1;
+                    touched.push(tf);
+                }
+            }
+        }
+        tracing::info!(written, deleted, moved, mode = "patch", "Edit");
+        let mut out = vec![Content::text(format!(
+            "Patch applied: {} file(s) written, {} deleted, {} moved.",
+            written, deleted, moved
+        ))];
+        for fp in &touched {
+            if let Some(line) = self.diagnostics_line(fp) {
+                out.push(Content::text(line));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Three-state diagnostics line for one file, or `None` when no probe is
+    /// wired (feature absent stays silent — never a fake clean).
+    fn diagnostics_line(&self, path: &Path) -> Option<String> {
+        let probe = self.diagnostics.as_ref()?;
+        Some(match probe.probe(path) {
+            Diagnostics::Clean => "diagnostics: clean".to_string(),
+            Diagnostics::Problems(s) => format!("diagnostics: {}", s),
+            Diagnostics::Unavailable(reason) => {
+                format!("diagnostics: skipped ({})", reason)
+            }
+        })
     }
 }
 
@@ -656,9 +948,9 @@ pub mod fuzz_exports {
 }
 
 #[cfg(test)]
-#[path = "edit_file_tests.rs"]
+#[path = "edit_tests.rs"]
 mod tests;
 
 #[cfg(test)]
-#[path = "edit_file_proptests.rs"]
+#[path = "edit_proptests.rs"]
 mod proptests;

@@ -84,10 +84,10 @@ impl RefKind {
 /// Tool names whose results count as each evidence kind.
 fn tool_names_for(kind: RefKind) -> &'static [&'static str] {
     match kind {
-        RefKind::LastRead => &["read_file"],
-        RefKind::LastWrite => &["write_file", "edit_file"],
-        RefKind::LastRun => &["execute_command"],
-        RefKind::LastSearch => &["search"],
+        RefKind::LastRead => &["Read"],
+        RefKind::LastWrite => &["Edit"],
+        RefKind::LastRun => &["Shell"],
+        RefKind::LastSearch => &["Shell"],
         RefKind::LastUser => &[],
     }
 }
@@ -183,7 +183,7 @@ mod tests {
     fn read_result() -> ChatMessage {
         ChatMessage::Tool {
             tool_call_id: "t1".into(),
-            name: Some("read_file".into()),
+            name: Some("Read".into()),
             content: "body".into(),
             images: vec![],
         }
@@ -192,7 +192,7 @@ mod tests {
     fn run_result() -> ChatMessage {
         ChatMessage::Tool {
             tool_call_id: "t2".into(),
-            name: Some("execute_command".into()),
+            name: Some("Shell".into()),
             content: "out".into(),
             images: vec![],
         }

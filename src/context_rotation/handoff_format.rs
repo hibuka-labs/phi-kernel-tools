@@ -644,7 +644,7 @@ mod tests {
             ChatMessage::user("task"),
             ChatMessage::Tool {
                 tool_call_id: "t1".into(),
-                name: Some("read_file".into()),
+                name: Some("Read".into()),
                 content: "body".into(),
                 images: vec![],
             },
@@ -684,7 +684,7 @@ mod tests {
             ChatMessage::user("task"),
             ChatMessage::Tool {
                 tool_call_id: "t1".into(),
-                name: Some("read_file".into()),
+                name: Some("Read".into()),
                 content: "body".into(),
                 images: vec![],
             },

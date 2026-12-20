@@ -412,30 +412,18 @@ pub fn extract_plan_state(messages: &[ChatMessage]) -> Option<String> {
 fn ledger_entry(tool: &str, args_json: &str) -> Option<String> {
     let line = match tool {
         // Work tools with a known argument shape.
-        "read_file" => {
+        "Read" => {
             let args = parse(args_json)?;
             str_field(&args, "path").map(|p| format!("read {p}{}", line_range(&args)))?
         }
-        "write_file" => {
-            let args = parse(args_json)?;
-            str_field(&args, "path").map(|p| format!("wrote {p}"))?
-        }
-        "edit_file" => {
+        "Edit" => {
             let args = parse(args_json)?;
             str_field(&args, "path").map(|p| format!("edited {p}"))?
         }
-        "execute_command" => {
+        "Shell" => {
             let args = parse(args_json)?;
             str_field(&args, "command")
                 .map(|c| format!("ran `{}`", truncate_chars(&one_line(&c), 60)))?
-        }
-        "search" => {
-            let args = parse(args_json)?;
-            let pattern = str_field(&args, "pattern")?;
-            match str_field(&args, "path") {
-                Some(p) => format!("searched \"{pattern}\" in {p}"),
-                None => format!("searched \"{pattern}\""),
-            }
         }
         "repo_map" => {
             let args = parse(args_json)?;
@@ -557,7 +545,7 @@ mod tests {
             "我先看结构。",
             vec![
                 call("repo_map", serde_json::json!({})),
-                call("read_file", serde_json::json!({"path": "README.md"})),
+                call("Read", serde_json::json!({"path": "README.md"})),
                 call(
                     "read_file",
                     serde_json::json!({"path": "src/main.rs", "offset": 10, "limit": 50}),
@@ -566,7 +554,7 @@ mod tests {
                     "execute_command",
                     serde_json::json!({"command": "cargo test --lib"}),
                 ),
-                call("edit_file", serde_json::json!({"path": "src/lib.rs"})),
+                call("Edit", serde_json::json!({"path": "src/lib.rs"})),
             ],
         )];
         let ledger = extract_ledger(&msgs, 12, true).unwrap();
@@ -610,9 +598,9 @@ mod tests {
         let msgs = vec![assistant(
             "",
             vec![
-                call("read_file", serde_json::json!({"path": "README.md"})),
-                call("read_file", serde_json::json!({"path": "README.md"})),
-                call("read_file", serde_json::json!({"path": "src/lib.rs"})),
+                call("Read", serde_json::json!({"path": "README.md"})),
+                call("Read", serde_json::json!({"path": "README.md"})),
+                call("Read", serde_json::json!({"path": "src/lib.rs"})),
             ],
         )];
         let ledger = extract_ledger(&msgs, 12, true).unwrap();
@@ -935,10 +923,7 @@ mod tests {
     #[test]
     fn plan_state_is_none_without_a_valid_plan_call() {
         let msgs = vec![
-            assistant(
-                "",
-                vec![call("read_file", serde_json::json!({"path": "a"}))],
-            ),
+            assistant("", vec![call("Read", serde_json::json!({"path": "a"}))]),
             assistant("", vec![]),
         ];
         assert!(extract_plan_state(&msgs).is_none());

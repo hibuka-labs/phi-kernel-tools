@@ -19,14 +19,14 @@ const MIN_BLOCK_BUDGET: usize = 128;
 ///
 /// Paths may be workspace-relative or absolute, and may escape the workspace via
 /// `..` (no sandbox). Safety is the approval layer.
-pub struct ReadFileTool {
+pub struct ReadTool {
     workspace_root: PathBuf,
     /// Opt-in path confinement (see `resolve_path`): reject absolute paths and
     /// `..` escapes from `workspace_root`. Off by default.
     confined: bool,
 }
 
-impl ReadFileTool {
+impl ReadTool {
     pub fn new(workspace_root: PathBuf) -> Self {
         Self {
             workspace_root,
@@ -144,16 +144,16 @@ fn read_block(
         offset = start,
         limit = end - start,
         total = total_lines,
-        "read_file"
+        "Read"
     );
 
     Ok(output.trim_end_matches('\n').to_string())
 }
 
 #[async_trait]
-impl Tool for ReadFileTool {
+impl Tool for ReadTool {
     fn name(&self) -> &'static str {
-        "read_file"
+        "Read"
     }
 
     fn description(&self) -> &'static str {
@@ -342,11 +342,11 @@ mod tests {
         }
     }
 
-    // ── ReadFileTool basic tests ──
+    // ── ReadTool basic tests ──
 
     #[tokio::test]
     async fn read_file_returns_content() {
-        let tool = ReadFileTool::new(crate_root());
+        let tool = ReadTool::new(crate_root());
         let result = tool
             .call(&json!({"path": "Cargo.toml"}), &ctx())
             .await
@@ -356,7 +356,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_file_not_found() {
-        let tool = ReadFileTool::new(crate_root());
+        let tool = ReadTool::new(crate_root());
         let result = tool
             .call(&json!({"path": "nonexistent.txt"}), &ctx())
             .await
@@ -366,14 +366,14 @@ mod tests {
 
     #[tokio::test]
     async fn read_file_empty_path() {
-        let tool = ReadFileTool::new(crate_root());
+        let tool = ReadTool::new(crate_root());
         let result = tool.call(&json!({"path": ""}), &ctx()).await.unwrap();
         assert!(text(&result).contains("[Error]: No file path provided"));
     }
 
     #[tokio::test]
     async fn read_file_with_offset_and_limit() {
-        let tool = ReadFileTool::new(crate_root());
+        let tool = ReadTool::new(crate_root());
         let result = tool
             .call(
                 &json!({"path": "Cargo.toml", "offset": 2, "limit": 3}),
@@ -387,7 +387,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_file_not_a_file() {
-        let tool = ReadFileTool::new(crate_root());
+        let tool = ReadTool::new(crate_root());
         let result = tool.call(&json!({"path": "src"}), &ctx()).await.unwrap();
         assert!(text(&result).contains("[Error]: Path is not a file"));
     }
@@ -397,7 +397,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("empty.txt");
         std::fs::write(&file, "").unwrap();
-        let tool = ReadFileTool::new(dir.path().to_path_buf());
+        let tool = ReadTool::new(dir.path().to_path_buf());
         let result = tool
             .call(&json!({"path": "empty.txt"}), &ctx())
             .await
@@ -413,7 +413,7 @@ mod tests {
         std::fs::write(&file, content).unwrap();
         let mut ctx = ToolContext::for_test();
         ctx.max_output_chars = Some(100); // Very small limit to trigger truncation
-        let tool = ReadFileTool::new(dir.path().to_path_buf());
+        let tool = ReadTool::new(dir.path().to_path_buf());
         let result = tool
             .call(&json!({"path": "large.txt"}), &ctx)
             .await
@@ -428,7 +428,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "alpha\nbeta\n").unwrap();
         std::fs::write(dir.path().join("b.txt"), "gamma\n").unwrap();
-        let tool = ReadFileTool::new(dir.path().to_path_buf());
+        let tool = ReadTool::new(dir.path().to_path_buf());
         let result = tool
             .call(&json!({"paths": ["a.txt", "b.txt"]}), &ctx())
             .await
@@ -442,7 +442,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_files_batch_rejects_both_path_and_paths() {
-        let tool = ReadFileTool::new(crate_root());
+        let tool = ReadTool::new(crate_root());
         let result = tool
             .call(
                 &json!({"path": "Cargo.toml", "paths": ["Cargo.toml"]}),
@@ -455,7 +455,7 @@ mod tests {
 
     #[tokio::test]
     async fn read_files_batch_empty_list_is_no_path() {
-        let tool = ReadFileTool::new(crate_root());
+        let tool = ReadTool::new(crate_root());
         let result = tool.call(&json!({"paths": []}), &ctx()).await.unwrap();
         assert!(text(&result).contains("[Error]: No file path provided"));
     }
@@ -465,7 +465,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "alpha\n").unwrap();
         std::fs::write(dir.path().join("c.txt"), "gamma\n").unwrap();
-        let tool = ReadFileTool::new(dir.path().to_path_buf());
+        let tool = ReadTool::new(dir.path().to_path_buf());
         let result = tool
             .call(&json!({"paths": ["a.txt", "missing.txt", "c.txt"]}), &ctx())
             .await
@@ -484,7 +484,7 @@ mod tests {
         }
         let mut ctx = ToolContext::for_test();
         ctx.max_output_chars = Some(400);
-        let tool = ReadFileTool::new(dir.path().to_path_buf());
+        let tool = ReadTool::new(dir.path().to_path_buf());
         let result = tool
             .call(&json!({"paths": ["a.txt", "b.txt", "c.txt"]}), &ctx)
             .await
@@ -499,7 +499,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.txt"), "a1\na2\na3\n").unwrap();
         std::fs::write(dir.path().join("b.txt"), "b1\nb2\nb3\n").unwrap();
-        let tool = ReadFileTool::new(dir.path().to_path_buf());
+        let tool = ReadTool::new(dir.path().to_path_buf());
         let result = tool
             .call(&json!({"paths": ["a.txt", "b.txt"], "limit": 2}), &ctx())
             .await
@@ -513,15 +513,15 @@ mod tests {
 
     #[test]
     fn read_file_metadata() {
-        let tool = ReadFileTool::new(crate_root());
-        assert_eq!(tool.name(), "read_file");
+        let tool = ReadTool::new(crate_root());
+        assert_eq!(tool.name(), "Read");
         assert!(!tool.description().is_empty());
         assert!(!tool.metadata().name.is_empty());
     }
 
     #[test]
     fn read_file_schema() {
-        let tool = ReadFileTool::new(crate_root());
+        let tool = ReadTool::new(crate_root());
         let schema = tool.schema();
         assert_eq!(schema["type"], "object");
         assert!(schema["properties"]["path"].is_object());
@@ -538,7 +538,7 @@ mod tests {
     /// gone — it stays as defense in depth.
     #[test]
     fn read_file_schema_seals_the_path_union_and_extra_keys() {
-        let tool = ReadFileTool::new(crate_root());
+        let tool = ReadTool::new(crate_root());
         let schema = tool.schema();
         assert_eq!(
             schema["additionalProperties"], false,

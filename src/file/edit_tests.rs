@@ -1,5 +1,5 @@
 //! Tests for [`super`] — edit_file helpers and tool integration (split out of
-//! `edit_file.rs` to keep every source file under the 1000-line rule; `#[path]`
+//! `edit.rs` to keep every source file under the 1000-line rule; `#[path]`
 //! keeps private-item access).
 
 use super::*;
@@ -9,9 +9,9 @@ fn dummy_ctx() -> ToolContext {
     ToolContext::for_test()
 }
 
-fn setup_temp_workspace() -> (tempfile::TempDir, EditFileTool) {
+fn setup_temp_workspace() -> (tempfile::TempDir, EditTool) {
     let dir = tempfile::tempdir().unwrap();
-    let tool = EditFileTool::new(dir.path().to_path_buf());
+    let tool = EditTool::new(dir.path().to_path_buf());
     (dir, tool)
 }
 
@@ -307,7 +307,8 @@ async fn test_edit_file_single_edit() {
 
     let result = tool
         .call(
-            &json!({
+            &json!({"purpose": "test",
+                "purpose": "test",
                 "path": "test.txt",
                 "edits": [{"old_text": "hello", "new_text": "hi"}]
             }),
@@ -328,7 +329,8 @@ async fn test_edit_file_multiple_edits() {
 
     let result = tool
         .call(
-            &json!({
+            &json!({"purpose": "test",
+                "purpose": "test",
                 "path": "test.rs",
                 "edits": [
                     {"old_text": "fn old() {}", "new_text": "fn new() {}"},
@@ -350,7 +352,8 @@ async fn test_edit_file_not_found() {
     let (_dir, tool) = setup_temp_workspace();
     let result = tool
         .call(
-            &json!({
+            &json!({"purpose": "test",
+                "purpose": "test",
                 "path": "nonexistent.txt",
                 "edits": [{"old_text": "x", "new_text": "y"}]
             }),
@@ -368,7 +371,8 @@ async fn test_edit_file_duplicate_old_text() {
 
     let result = tool
         .call(
-            &json!({
+            &json!({"purpose": "test",
+                "purpose": "test",
                 "path": "dup.txt",
                 "edits": [{"old_text": "foo", "new_text": "baz"}]
             }),
@@ -385,7 +389,7 @@ async fn test_edit_file_no_path() {
     let (_dir, tool) = setup_temp_workspace();
     let result = tool
         .call(
-            &json!({"edits": [{"old_text": "x", "new_text": "y"}]}),
+            &json!({"purpose": "test", "edits": [{"old_text": "x", "new_text": "y"}]}),
             &dummy_ctx(),
         )
         .await
@@ -397,20 +401,26 @@ async fn test_edit_file_no_path() {
 async fn test_edit_file_no_edits() {
     let (_dir, tool) = setup_temp_workspace();
     let result = tool
-        .call(&json!({"path": "test.txt"}), &dummy_ctx())
+        .call(
+            &json!({"purpose": "test", "path": "test.txt"}),
+            &dummy_ctx(),
+        )
         .await
         .unwrap();
-    assert!(content_text(&result).contains("No edits provided"));
+    assert!(content_text(&result).contains("needs old_string and new_string"));
 }
 
 #[tokio::test]
 async fn test_edit_file_empty_edits() {
     let (_dir, tool) = setup_temp_workspace();
     let result = tool
-        .call(&json!({"path": "test.txt", "edits": []}), &dummy_ctx())
+        .call(
+            &json!({"purpose": "test", "path": "test.txt", "edits": []}),
+            &dummy_ctx(),
+        )
         .await
         .unwrap();
-    assert!(content_text(&result).contains("empty"));
+    assert!(content_text(&result).contains("No edits provided"));
 }
 
 #[tokio::test]
@@ -420,7 +430,8 @@ async fn test_edit_file_preserves_line_endings_crlf() {
 
     let result = tool
         .call(
-            &json!({
+            &json!({"purpose": "test",
+                "purpose": "test",
                 "path": "crlf.txt",
                 "edits": [{"old_text": "line2", "new_text": "LINE2"}]
             }),
@@ -441,7 +452,8 @@ async fn test_edit_file_overlapping_edits_rejected() {
 
     let result = tool
         .call(
-            &json!({
+            &json!({"purpose": "test",
+                "purpose": "test",
                 "path": "overlap.txt",
                 "edits": [
                     {"old_text": "hello world", "new_text": "hi"},
@@ -466,7 +478,8 @@ async fn test_edit_file_absolute_path_outside_workspace() {
 
     let result = tool
         .call(
-            &json!({
+            &json!({"purpose": "test",
+                "purpose": "test",
                 "path": target.to_str().unwrap(),
                 "edits": [{"old_text": "hello", "new_text": "hi"}]
             }),
@@ -481,21 +494,22 @@ async fn test_edit_file_absolute_path_outside_workspace() {
 
 #[tokio::test]
 async fn test_name_and_definition() {
-    let tool = EditFileTool::new(PathBuf::from("/tmp"));
-    assert_eq!(tool.name(), "edit_file");
+    let tool = EditTool::new(PathBuf::from("/tmp"));
+    assert_eq!(tool.name(), "Edit");
     assert!(tool.description().contains("exact string replacement"));
     let schema = tool.schema();
     assert_eq!(schema["type"], "object");
     let required = schema["required"].as_array().unwrap();
     assert!(required.contains(&json!("path")));
-    assert!(required.contains(&json!("edits")));
+    assert!(required.contains(&json!("mode")));
+    assert!(required.contains(&json!("purpose")));
 }
 
 #[tokio::test]
 async fn test_metadata() {
-    let tool = EditFileTool::new(PathBuf::from("/tmp"));
+    let tool = EditTool::new(PathBuf::from("/tmp"));
     let meta = tool.metadata();
-    assert_eq!(meta.name, "edit_file");
+    assert_eq!(meta.name, "Edit");
     assert_eq!(meta.origin, "phi-kernel-tools");
 }
 
@@ -547,7 +561,8 @@ async fn test_edit_file_replace_all_replaces_every_occurrence() {
 
     let result = tool
         .call(
-            &json!({
+            &json!({"purpose": "test",
+                "purpose": "test",
                 "path": "rep.txt",
                 "edits": [{"old_text": "foo", "new_text": "qux", "replace_all": true}]
             }),
@@ -574,7 +589,8 @@ async fn test_edit_file_replace_all_default_false_keeps_the_uniqueness_error() {
 
     let result = tool
         .call(
-            &json!({
+            &json!({"purpose": "test",
+                "purpose": "test",
                 "path": "dup.txt",
                 "edits": [{"old_text": "foo", "new_text": "baz", "replace_all": false}]
             }),
@@ -606,7 +622,8 @@ async fn test_edit_file_empty_old_text_is_rejected_even_with_replace_all() {
 
     let result = tool
         .call(
-            &json!({
+            &json!({"purpose": "test",
+                "purpose": "test",
                 "path": "empty-needle.txt",
                 "edits": [{"old_text": "", "new_text": "x", "replace_all": true}]
             }),
@@ -633,7 +650,8 @@ async fn test_edit_file_replace_all_no_match_fails_like_today() {
 
     let result = tool
         .call(
-            &json!({
+            &json!({"purpose": "test",
+                "purpose": "test",
                 "path": "nomatch.txt",
                 "edits": [{"old_text": "xyz", "new_text": "abc", "replace_all": true}]
             }),
@@ -675,27 +693,261 @@ fn test_find_and_replace_rstrip_multiple_with_replace_all() {
 /// the default drifts. seam=schema keywords only.
 #[tokio::test]
 async fn edit_file_schema_seals_keys_and_declares_replace_all() {
-    let tool = EditFileTool::new(PathBuf::from("/tmp"));
+    let tool = EditTool::new(PathBuf::from("/tmp"));
     let schema = tool.schema();
 
     assert_eq!(
         schema["additionalProperties"], false,
-        "edit_file schema must reject unknown top-level keys: {schema}"
-    );
-    let items = &schema["properties"]["edits"]["items"];
-    assert_eq!(
-        items["additionalProperties"], false,
-        "edits items must reject unknown keys: {schema}"
+        "Edit schema must reject unknown top-level keys: {schema}"
     );
 
-    let replace_all = &items["properties"]["replace_all"];
+    let replace_all = &schema["properties"]["replace_all"];
     assert_eq!(replace_all["type"], "boolean", "{schema}");
     assert_eq!(replace_all["default"], false, "{schema}");
 
-    // replace_all must stay optional — required lists only old_text/new_text.
-    let required = items["required"].as_array().unwrap();
+    // replace_all must stay optional — required lists only path/mode/purpose.
+    let required = schema["required"].as_array().unwrap();
+    for key in ["path", "mode", "purpose"] {
+        assert!(
+            required.contains(&json!(key)),
+            "{key} must be required: {schema}"
+        );
+    }
     assert!(
         !required.contains(&json!("replace_all")),
         "replace_all must not be required: {schema}"
+    );
+    // The mode enum is the merge seam — all three verbs must stay listed.
+    let modes: Vec<_> = schema["properties"]["mode"]["enum"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .collect();
+    assert_eq!(
+        modes,
+        vec![&json!("replace"), &json!("write"), &json!("patch")]
+    );
+}
+
+// ── mode dispatch, purpose gate, write/patch wings, diagnostics ──
+
+#[tokio::test]
+async fn purpose_is_required_and_length_capped() {
+    let (_dir, tool) = setup_temp_workspace();
+    let no_purpose = tool
+        .call(
+            &json!({"path": "t.txt", "mode": "replace",
+                      "old_string": "a", "new_string": "b"}),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+    assert!(content_text(&no_purpose).contains("purpose"));
+    let long = "x".repeat(201);
+    let too_long = tool
+        .call(
+            &json!({"purpose": long, "path": "t.txt", "mode": "write",
+                      "content": "hi"}),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+    assert!(content_text(&too_long).contains("purpose"));
+}
+
+#[tokio::test]
+async fn unknown_mode_fails_loudly() {
+    let (_dir, tool) = setup_temp_workspace();
+    let r = tool
+        .call(
+            &json!({"purpose": "test", "path": "t.txt", "mode": "frobnicate"}),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+    assert!(content_text(&r).contains("Unknown mode"));
+}
+
+#[tokio::test]
+async fn write_mode_creates_and_rewrites() {
+    let (dir, tool) = setup_temp_workspace();
+    let r = tool
+        .call(
+            &json!({"purpose": "test", "path": "sub/new.txt",
+                      "mode": "write", "content": "hello\nworld\n"}),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+    assert!(content_text(&r).contains("Created"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("sub/new.txt")).unwrap(),
+        "hello\nworld\n"
+    );
+    let r2 = tool
+        .call(
+            &json!({"purpose": "test", "path": "sub/new.txt",
+                      "mode": "write", "content": "bye\n"}),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+    assert!(content_text(&r2).contains("Wrote"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("sub/new.txt")).unwrap(),
+        "bye\n"
+    );
+}
+
+#[tokio::test]
+async fn write_mode_refuses_oversized_and_directories() {
+    let (dir, tool) = setup_temp_workspace();
+    std::fs::create_dir_all(dir.path().join("d")).unwrap();
+    let as_dir = tool
+        .call(
+            &json!({"purpose": "test", "path": "d", "mode": "write", "content": "x"}),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+    assert!(content_text(&as_dir).contains("directory"));
+    let big = "x".repeat(1024 * 1024 + 1);
+    let over = tool
+        .call(
+            &json!({"purpose": "test", "path": "big.txt", "mode": "write", "content": big}),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+    assert!(content_text(&over).contains("maximum"));
+}
+
+#[tokio::test]
+async fn replace_mode_via_new_wire_shape() {
+    let (dir, tool) = setup_temp_workspace();
+    std::fs::write(dir.path().join("t.txt"), "alpha beta gamma\n").unwrap();
+    let r = tool
+        .call(
+            &json!({"purpose": "test", "path": "t.txt", "mode": "replace",
+                      "old_string": "beta", "new_string": "BETA"}),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+    assert!(content_text(&r).contains("Successfully applied"));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("t.txt")).unwrap(),
+        "alpha BETA gamma\n"
+    );
+}
+
+#[tokio::test]
+async fn patch_mode_writes_deletes_moves() {
+    let (dir, tool) = setup_temp_workspace();
+    std::fs::write(dir.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(dir.path().join("gone.txt"), "x\n").unwrap();
+    let patch = "*** Begin Patch\n\
+*** Update File: a.txt\n\
+@@ two\n\
+-two\n\
++TWO\n\
+*** Add File: b.txt\n\
++brand\n\
+*** Delete File: gone.txt\n\
+*** Move File: b.txt -> c.txt\n\
+*** End Patch\n";
+    let r = tool
+        .call(
+            &json!({"purpose": "test", "path": ".", "mode": "patch", "patch": patch}),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+    let text = content_text(&r);
+    assert!(text.contains("Patch applied"), "{text}");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "one\nTWO\nthree\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("c.txt")).unwrap(),
+        "brand"
+    );
+    assert!(!dir.path().join("gone.txt").exists());
+    assert!(!dir.path().join("b.txt").exists());
+}
+
+#[tokio::test]
+async fn patch_mode_bad_body_fails_loudly() {
+    let (_dir, tool) = setup_temp_workspace();
+    let missing = tool
+        .call(
+            &json!({"purpose": "test", "path": ".", "mode": "patch"}),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+    assert!(content_text(&missing).contains("needs `patch`"));
+    let bad = tool
+        .call(
+            &json!({"purpose": "test", "path": ".", "mode": "patch",
+                      "patch": "*** Begin Patch\n*** End Patch\n"}),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+    assert!(content_text(&bad).contains("no operations"));
+}
+
+/// Three-state diagnostics contract: clean / problems / skipped, and total
+/// silence when no probe is wired (never a fake clean).
+#[tokio::test]
+async fn diagnostics_three_states_and_silence_without_probe() {
+    use super::{Diagnostics, DiagnosticsProbe};
+    use std::sync::Arc;
+
+    struct Fixed(Diagnostics);
+    impl DiagnosticsProbe for Fixed {
+        fn probe(&self, _p: &Path) -> Diagnostics {
+            self.0.clone()
+        }
+    }
+
+    let (dir, _bare) = setup_temp_workspace();
+    for (state, want) in [
+        (Diagnostics::Clean, "diagnostics: clean"),
+        (
+            Diagnostics::Problems("2 errors".into()),
+            "diagnostics: 2 errors",
+        ),
+        (
+            Diagnostics::Unavailable("no LSP for python".into()),
+            "diagnostics: skipped (no LSP for python)",
+        ),
+    ] {
+        let tool = EditTool::new(dir.path().to_path_buf()).with_diagnostics(Arc::new(Fixed(state)));
+        let r = tool
+            .call(
+                &json!({"purpose": "test", "path": "d.txt", "mode": "write",
+                          "content": "x\n"}),
+                &dummy_ctx(),
+            )
+            .await
+            .unwrap();
+        assert!(content_text(&r).contains(want), "want {want} in {r:?}");
+    }
+    // No probe wired → no diagnostics line at all.
+    let bare = EditTool::new(dir.path().to_path_buf());
+    let r = bare
+        .call(
+            &json!({"purpose": "test", "path": "e.txt", "mode": "write",
+                      "content": "y\n"}),
+            &dummy_ctx(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        !content_text(&r).contains("diagnostics"),
+        "silence, never fake clean: {r:?}"
     );
 }

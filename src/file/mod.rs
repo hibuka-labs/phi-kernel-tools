@@ -6,27 +6,26 @@
 //! approval layer (`auto`/`ask`/`deny`), matching Claude Code's model. These
 //! tools are the foundation for Skills and Memory prompt-injection mode.
 //!
-//! Opt-in confinement: tools built with [`with_confinement`](ReadFileTool::with_confinement)
+//! Opt-in confinement: tools built with [`with_confinement`](ReadTool::with_confinement)
 //! reject absolute paths and `..` escapes from the workspace root. Off by
 //! default — consumers that rely on the approval-layer contract are unchanged.
 
-mod edit_file;
+mod edit;
 mod list_files;
-mod read_file;
+mod read;
 mod url_fetch;
+mod v4a;
 mod view_image;
-mod write_file;
 
-pub use edit_file::EditFileTool;
+pub use edit::EditTool;
 pub use list_files::ListFilesTool;
-pub use read_file::ReadFileTool;
+pub use read::ReadTool;
 pub use url_fetch::FetchPolicy;
 pub use view_image::ReadImageTool;
-pub use write_file::WriteFileTool;
 
 #[cfg(feature = "fuzzing")]
 pub mod fuzz {
-    pub use super::edit_file::fuzz_exports as edit_file;
+    pub use super::edit::fuzz_exports as edit;
     pub use super::list_files::fuzz_exports as list_files;
 }
 
@@ -273,9 +272,8 @@ mod tests {
 
         let root = std::path::PathBuf::from("/tmp");
         let tools: Vec<Box<dyn Tool>> = vec![
-            Box::new(ReadFileTool::new(root.clone())),
-            Box::new(EditFileTool::new(root.clone())),
-            Box::new(WriteFileTool::new(root.clone())),
+            Box::new(ReadTool::new(root.clone())),
+            Box::new(EditTool::new(root.clone())),
             Box::new(ListFilesTool::new(root.clone())),
         ];
         for tool in tools {

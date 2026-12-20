@@ -202,7 +202,7 @@ pub(crate) fn truncate_output_spilling(
 #[async_trait]
 impl Tool for LocalShellTool {
     fn name(&self) -> &'static str {
-        "execute_command"
+        "Shell"
     }
 
     fn description(&self) -> &'static str {

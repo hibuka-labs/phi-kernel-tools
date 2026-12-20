@@ -1,4 +1,4 @@
-//! Property tests for [`super`] — edit_file helpers (split out of `edit_file.rs`
+//! Property tests for [`super`] — edit_file helpers (split out of `edit.rs`
 //! to keep every source file under the 1000-line rule; `#[path]` keeps
 //! private-item access).
 

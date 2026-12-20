@@ -70,7 +70,7 @@ fn waiting_block(snap: &BackgroundTaskSnapshot) -> Option<String> {
 fn format_status(snap: &BackgroundTaskSnapshot, max_chars: Option<usize>, marker: &str) -> Value {
     let elapsed_ms = snap.started_at.elapsed().as_millis();
     // Two payload fields must fit the engine's output budget together with the
-    // JSON envelope — self-truncate like `execute_command`, or the pipeline
+    // JSON envelope — self-truncate like `Shell`, or the pipeline
     // hard-rejects the whole result (session 20261018_7844215b: `task_output`
     // died as `ToolOutputTooLarge` on a fat fan-in notice).
     let field_budget = max_chars.map(|m| (m / 2).saturating_sub(256));
@@ -163,11 +163,11 @@ impl Tool for TaskOutputTool {
 
     fn description(&self) -> &'static str {
         "Check or wait for a background SHELL task's result. Use `wait: true` to block until completion — PTY sessions only.\n\
-         For a PTY task (execute_command with pty: true) the stdout field is the live terminal screen.\n\
-         `wait` is refused on a non-pty background command: those report on exit (the notification wakes you) and their full output waits on disk for `read_file` — polling or blocking here just burns turns.\n\
+         For a PTY task (Shell with pty: true) the stdout field is the live terminal screen.\n\
+         `wait` is refused on a non-pty background command: those report on exit (the notification wakes you) and their full output waits on disk for `Read` — polling or blocking here just burns turns.\n\
          When the task is blocked on an interactive prompt the call returns a `[waiting for input]` block early instead of waiting — answer it with task_input.\n\
          Scope guard (session 20260919_f65b754c: 12 wasted polls): this only\n\
-         accepts `bg_*` ids returned by `execute_command` with `background: true`.\n\
+         accepts `bg_*` ids returned by `Shell` with `background: true`.\n\
          Sub-agent results are NOT fetchable here — they are pushed to you\n\
          automatically when the agent finishes; end your turn to receive them.\n\
          NEVER invent ids like `bg_<agent-name>` for a spawned agent."
@@ -179,7 +179,7 @@ impl Tool for TaskOutputTool {
             "properties": {
                 "task_id": {
                     "type": "string",
-                    "description": "Background task ID from execute_command (bg_* format). Returns error if task was GC'd (consumed via an earlier call, or ~30 min after completion)."
+                    "description": "Background task ID from Shell (bg_* format). Returns error if task was GC'd (consumed via an earlier call, or ~30 min after completion)."
                 },
                 "wait": {
                     "type": "boolean",
@@ -231,15 +231,15 @@ impl Tool for TaskOutputTool {
             // D3 (tool-adjustment-design §2.3, 2026-12-05): `wait` is a pty
             // primitive. A non-pty background command has two better
             // channels — the exit notification wakes the turn, and the spill
-            // waits on disk for `read_file` — so blocking here is refused,
+            // waits on disk for `Read` — so blocking here is refused,
             // not silently ignored.
             if let Some(snap) = self.registry.snapshot(&task_id)
                 && !snap.pty
             {
                 return Ok(vec![Content::text(format!(
-                    "[Error]: `wait` is only for a pty session (execute_command with pty: true). \
+                    "[Error]: `wait` is only for a pty session (Shell with pty: true). \
                      `{task_id}` is a background command — it reports on exit and its full \
-                     output is on disk for `read_file`. Read the current state instead: call \
+                     output is on disk for `Read`. Read the current state instead: call \
                      again with wait omitted."
                 ))]);
             }
