@@ -206,16 +206,9 @@ impl Tool for LocalShellTool {
     }
 
     fn description(&self) -> &'static str {
-        "Executes a bash command and returns its output.\n\n\
-         - IMPORTANT: Avoid using this tool to run `cat`, `head`, `tail`, `sed`, `awk`, or `echo` commands, unless explicitly instructed or after you have verified that a dedicated tool cannot accomplish your task. Instead, use the appropriate dedicated tool as this will provide a much better experience for the user.\n\
-         - Command output is displayed to you, not reliably to the user.\n\
-         - `timeout_ms` is in milliseconds: default 120000 in foreground, 0 (never kill) in background; max 600000 for a foreground command.\n\
-         - `background: true` runs the command detached: it keeps running across turns and re-invokes you when it exits. No `&` needed. You will be notified when it exits — do not poll its output while waiting. Foreground `sleep` is blocked.\n\
-         - `pty: true` (background only) runs under a terminal, so interactive prompts work: task_output returns `[waiting for input]` when one blocks the task, and task_input answers it. Use for programs that need a TTY (ssh, REPLs, installers, pagers).\n\
-         - `cd` carries to the next call only if the command succeeds and ends inside the working directory. Prefer absolute paths. Shell state (env vars, functions) does not persist; the shell is initialized from the user's profile.\n\
-         - This runs commands; it does not edit files. `sed -i`, `tee` and redirections write bytes you cannot see and report nothing when they write the wrong ones — use `edit_file` for a targeted change and `write_file` for a whole one.\n\
-         - A zero exit code means the command finished, not that it did what you meant.\n\
-         - NEVER wait by sleeping in a foreground call: start the job with `background: true` and let its completion notice wake you, then read progress with task_output."
+        "Run a command and return its output (shown to you, not the user).\n\
+         Routing: file reads go to `Read`, file changes to `Edit` (sed -i, tee and redirections write bytes you cannot see — never edit here), loops or long scripts to `Cell`; a single command or one pipeline stays here.\n\
+         - timeout_ms: default 120000 in foreground (max 600000); background default 0 = never kill.\n         - background: true runs detached across turns — its exit re-invokes you; do not poll its output. Foreground `sleep` is blocked; never wait by sleeping — background the job instead.\n         - pty: true (background only) gives a terminal for interactive programs (ssh, REPLs, installers); task_input answers prompts.\n         - `cd` carries over only after a successful command ending in that directory; env vars and functions do not persist (each shell starts from the user's profile).\n         - A zero exit code means the command finished, not that it did what you meant."
     }
 
     fn schema(&self) -> Value {

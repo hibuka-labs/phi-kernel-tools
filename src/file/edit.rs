@@ -105,13 +105,13 @@ impl Tool for EditTool {
     }
 
     fn description(&self) -> &'static str {
-        "Land a change to one file. The mode parameter picks the operation.\n\n\
-         - mode=\"replace\": exact string replacement. old_string must match the file exactly, including indentation, and appear exactly once unless replace_all is true. A failing replace leaves the file untouched.\n\
-         - mode=\"write\": write the complete file content — new files and whole-file rewrites. Creates parent directories. Content above 1 MB is refused outright.\n\
-         - mode=\"patch\": one V4A multi-file patch body (see the `patch` parameter), wrapped in `*** Begin Patch` … `*** End Patch` with Update/Add/Delete/Move ops. One call can touch several files.\n\n\
-         Every call carries `purpose`: one short line naming why this change happens.\n\n\
-         You must Read a file before replacing in it. For partial changes prefer mode=\"replace\"; reach for mode=\"write\" only to create or fully rewrite. Do NOT edit through Shell with sed -i, tee, or a redirection: those work on bytes you cannot see and report nothing when they write the wrong ones. This tool fails loudly instead.\n\
-         Changing bytes does not prove the change is right: after an edit that carries behaviour, run the check that would catch it being wrong. When language diagnostics are available they ride the reply (clean / problems / skipped — never a fake clean)."
+        "Land a change to one file. `mode` picks the operation:\n\
+         - \"replace\": exact find/replace (old_string matches exactly, once unless replace_all).\n\
+         - \"write\": the complete content — new files and whole-file rewrites.\n\
+         - \"patch\": one V4A multi-file body (*** Begin Patch … *** End Patch: Update/Add/Delete/Move).\n\
+         `purpose`: one short line why this change happens. Read a file before replacing in it.\n\
+         Do not edit through Shell (sed -i, tee, redirections) — those cannot see the bytes; this tool fails loudly.\n\
+         After an edit that carries behaviour, run the check that would catch it wrong; language diagnostics (clean / problems / skipped) ride the reply when available."
     }
 
     fn schema(&self) -> Value {
@@ -146,7 +146,7 @@ impl Tool for EditTool {
                 },
                 "patch": {
                     "type": "string",
-                    "description": "mode=\"patch\": a V4A body — `*** Begin Patch` … `*** End Patch` wrapping `*** Update File: p` + hunks (`@@` hint; ` ` context, `-` delete, `+` add lines), `*** Add File: n`, `*** Delete File: o`, `*** Move File: a -> b`. Hunks match exactly; zero or multiple matches fail loudly."
+                    "description": "mode=\"patch\": the V4A body (exact-match hunks; 0 or 2+ matches fail loudly)."
                 },
                 "purpose": {
                     "type": "string",
