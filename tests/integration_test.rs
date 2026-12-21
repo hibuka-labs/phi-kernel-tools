@@ -103,23 +103,17 @@ async fn test_inject_multi_agent_tools_via_factory() {
 
     let names = registered_tool_names(&runtime);
     assert!(
-        names.contains(&"SpawnAgent".to_string()),
-        "spawn_agent should be registered"
+        names.contains(&"Agent".to_string()),
+        "the aggregate Agent tool should be registered"
     );
-    assert!(
-        names.contains(&"SendMessage".to_string()),
-        "send_message should be registered"
-    );
-    assert!(
-        names.contains(&"ListAgents".to_string()),
-        "list_agents should be registered"
-    );
-    assert!(
-        names.contains(&"CloseAgent".to_string()),
-        "close_agent should be registered"
-    );
+    for old in ["SpawnAgent", "SendMessage", "ListAgents", "CloseAgent"] {
+        assert!(
+            !names.contains(&old.to_string()),
+            "{old} is folded into Agent and must not register separately"
+        );
+    }
     // followup_task is deprecated and no longer registered (§8.3); its
-    // trigger semantics now live in send_message(trigger=true).
+    // trigger semantics now live in Agent(action="send", trigger=true).
     assert!(
         !names.contains(&"followup_task".to_string()),
         "followup_task must not be registered anymore"
@@ -132,8 +126,8 @@ async fn test_inject_multi_agent_tools_via_factory() {
     );
     assert_eq!(
         names.len(),
-        4,
-        "Expected exactly 4 multi-agent tools, got: {:?}",
+        1,
+        "Expected exactly 1 aggregate multi-agent tool, got: {:?}",
         names
     );
 }
@@ -149,13 +143,13 @@ async fn test_builder_without_factory_has_no_multi_agent_tools() {
         .unwrap();
 
     let names = registered_tool_names(&runtime);
-    assert!(!names.contains(&"SpawnAgent".to_string()));
+    assert!(!names.contains(&"Agent".to_string()));
     assert_eq!(names.len(), 0, "Expected 0 tools when no factory is set");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[cfg(feature = "multi-agent")]
-async fn test_create_all_tools_returns_four_distinct_tools() {
+async fn test_create_all_tools_returns_the_agent_aggregate() {
     use agent_works::multi_agent::MultiAgentRuntime;
     use tokio_util::sync::CancellationToken;
 
@@ -172,13 +166,10 @@ async fn test_create_all_tools_returns_four_distinct_tools() {
     ));
 
     let tools = multi_agent::create_all_tools(rt, std::env::current_dir().unwrap());
-    assert_eq!(tools.len(), 4);
+    assert_eq!(tools.len(), 1);
 
     let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
-    assert!(names.contains(&"SpawnAgent"));
-    assert!(names.contains(&"SendMessage"));
-    assert!(names.contains(&"ListAgents"));
-    assert!(names.contains(&"CloseAgent"));
+    assert_eq!(names, vec!["Agent"]);
 }
 
 /// Compat red line (§12 stage 3): the exact wire format phimint's decompose
@@ -205,13 +196,15 @@ async fn phimint_legacy_wire_shape_spawns_end_to_end() {
     let tools = multi_agent::create_all_tools(rt.clone(), std::env::current_dir().unwrap());
     let spawn = tools
         .iter()
-        .find(|t| t.name() == "SpawnAgent")
-        .expect("spawn_agent in factory");
+        .find(|t| t.name() == "Agent")
+        .expect("Agent in factory");
 
-    // Byte-for-byte the new minimal wire shape: task_name + task carry
-    // everything the child needs (no conversation context is inherited
-    // unless fork_turns is set).
+    // The minimal wire shape: action + purpose select and justify the spawn;
+    // task_name + task carry everything the child needs (no conversation
+    // context is inherited unless fork_turns is set).
     let wire = serde_json::json!({
+        "action": "spawn",
+        "purpose": "integration test slice",
         "task_name": "slice_1",
         "task": "Context: repo layout\nInvestigate and report: module boundaries"
     });
@@ -251,5 +244,5 @@ async fn test_multi_agent_disabled_does_not_register_tools() {
         .unwrap();
 
     let names = registered_tool_names(&runtime);
-    assert!(!names.contains(&"SpawnAgent".to_string()));
+    assert!(!names.contains(&"Agent".to_string()));
 }

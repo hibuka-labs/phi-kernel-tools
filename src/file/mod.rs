@@ -17,7 +17,7 @@ mod url_fetch;
 mod v4a;
 mod view_image;
 
-pub use edit::EditTool;
+pub use edit::{DiagnosticsProbe, EditTool};
 pub use list_files::ListFilesTool;
 pub use read::ReadTool;
 pub use url_fetch::FetchPolicy;

@@ -152,8 +152,8 @@ impl Tool for TaskInputTool {
     }
 
     fn description(&self) -> &'static str {
-        "Send input to a running PTY task (from execute_command with pty: true).\n\
-         Use it to answer an interactive prompt reported by TaskOutput's `[waiting for input]` block:\n\
+        "Send input to a running PTY task (from Shell with pty: true).\n\
+         Use it to answer an interactive prompt reported by Task(action=\"output\")'s `[waiting for input]` block:\n\
          look at the screen tail, decide the answer by task intent (y/n, a menu number, a key), and send it.\n\
          Exactly one of `text` (include \\n explicitly when the program reads a line) or `key`.\n\
          Passwords, 2FA codes and SSH host-key confirmations are NEVER accepted here — they return\n\
@@ -166,7 +166,7 @@ impl Tool for TaskInputTool {
             "properties": {
                 "task_id": {
                     "type": "string",
-                    "description": "PTY task ID from execute_command (bg_* format)."
+                    "description": "PTY task ID from Shell (bg_* format)."
                 },
                 "text": {
                     "type": "string",
@@ -229,7 +229,7 @@ impl Tool for TaskInputTool {
         };
         if !snap.pty {
             return Ok(vec![Content::text(format!(
-                "[Error]: Task {} is not a PTY task; only PTY tasks (execute_command with pty: true) can receive input.",
+                "[Error]: Task {} is not a PTY task; only PTY tasks (Shell with pty: true) can receive input.",
                 task_id
             ))]);
         }
@@ -299,7 +299,7 @@ impl Tool for TaskInputTool {
                     Some(Consent::Denied) | None => "",
                 };
                 Ok(vec![Content::text(format!(
-                    "sent {} to task {}{approved_by} — read the response with TaskOutput.",
+                    "sent {} to task {}{approved_by} — read the response with Task(action=\"output\").",
                     input.action_repr(),
                     task_id
                 ))])

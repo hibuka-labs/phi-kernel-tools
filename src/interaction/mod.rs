@@ -159,7 +159,7 @@ pub fn format_waiting_block_for_task(class: &PromptClass, tail: &str) -> String 
     format_waiting_block_with(
         class,
         tail,
-        "the tail matches an interactive prompt and the task is blocked on it; send the answer with TaskInput (text or key)",
+        "the tail matches an interactive prompt and the task is blocked on it; send the answer with Task(action=\"input\") (text or key)",
     )
 }
 

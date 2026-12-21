@@ -60,6 +60,9 @@ pub mod context_rotation;
 pub mod multi_agent;
 
 #[cfg(feature = "shell")]
+mod background_exec;
+
+#[cfg(feature = "shell")]
 pub mod local_shell;
 
 #[cfg(feature = "shell")]

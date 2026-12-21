@@ -11,24 +11,16 @@ use super::resolve_path;
 /// Content cap for `mode="write"` (~1 MB): refused outright, never truncated.
 const MAX_FILE_SIZE: usize = 1024 * 1024;
 
-/// Post-edit diagnostics, three states. The rule that dominates: **never
-/// report `Clean` for a file that was not actually checked** — a fake green
-/// light is worse than silence (same sin as a model-minted verify result).
-#[derive(Debug, Clone)]
-pub enum Diagnostics {
-    /// Checked, no problems.
-    Clean,
-    /// Checked, findings (already formatted for the reply).
-    Problems(String),
-    /// Not checked (no LSP for this language, probe unavailable). The
-    /// string is the reason, e.g. `no LSP for python`.
-    Unavailable(String),
-}
-
-/// Injected by the consumer (phimint wires the code-intel/LSP side); the
-/// kernel owns only the contract and the reply shape.
+/// Post-edit observer injected by the consumer (phimint wires the
+/// code-intel/LSP side). It runs once per successfully written file.
+///
+/// Returning `Some(line)` appends the consumer's findings line to the Edit
+/// reply. `None` keeps the reply silent — a clean check, an asynchronous
+/// check still in flight, and an unsupported language all look the same to
+/// the model, because a fake green light is worse than silence. The kernel
+/// owns only this contract; the product owns what counts as a finding.
 pub trait DiagnosticsProbe: Send + Sync {
-    fn probe(&self, path: &Path) -> Diagnostics;
+    fn probe(&self, path: &Path) -> Option<String>;
 }
 
 /// A single edit operation: replace `old_text` with `new_text`.
@@ -69,9 +61,7 @@ pub struct EditTool {
     /// Opt-in path confinement (see `resolve_path`): reject absolute paths and
     /// `..` escapes from `workspace_root`. Off by default.
     confined: bool,
-    /// Optional post-edit diagnostics probe (three-state contract). When
-    /// absent, the reply carries no diagnostics line at all — silence, never
-    /// a fake clean.
+    /// Optional post-edit observer. When absent, the reply stays silent.
     diagnostics: Option<Arc<dyn DiagnosticsProbe>>,
 }
 
@@ -90,8 +80,8 @@ impl EditTool {
         self
     }
 
-    /// Attach the consumer's diagnostics probe (the LSP side lives outside
-    /// the kernel; the three-state reply contract lives here).
+    /// Attach the consumer's post-edit probe (the diagnostics side lives
+    /// outside the kernel; the reply contract lives here).
     pub fn with_diagnostics(mut self, probe: Arc<dyn DiagnosticsProbe>) -> Self {
         self.diagnostics = Some(probe);
         self
@@ -111,7 +101,8 @@ impl Tool for EditTool {
          - \"patch\": one V4A multi-file body (*** Begin Patch … *** End Patch: Update/Add/Delete/Move).\n\
          `purpose`: one short line why this change happens. Read a file before replacing in it.\n\
          Do not edit through Shell (sed -i, tee, redirections) — those cannot see the bytes; this tool fails loudly.\n\
-         After an edit that carries behaviour, run the check that would catch it wrong; language diagnostics (clean / problems / skipped) ride the reply when available."
+         Prefer \"replace\" for a targeted change and \"write\" only for new files or whole-file rewrites — do not rewrite a large file when one exact replacement will do.\n\
+         After an edit that carries behaviour, run the check that would catch it wrong."
     }
 
     fn schema(&self) -> Value {
@@ -555,17 +546,11 @@ impl EditTool {
         Ok(out)
     }
 
-    /// Three-state diagnostics line for one file, or `None` when no probe is
-    /// wired (feature absent stays silent — never a fake clean).
+    /// Optional consumer findings line for one file. No probe, a clean
+    /// check and an asynchronous check all return `None` — silence, never a
+    /// fake clean.
     fn diagnostics_line(&self, path: &Path) -> Option<String> {
-        let probe = self.diagnostics.as_ref()?;
-        Some(match probe.probe(path) {
-            Diagnostics::Clean => "diagnostics: clean".to_string(),
-            Diagnostics::Problems(s) => format!("diagnostics: {}", s),
-            Diagnostics::Unavailable(reason) => {
-                format!("diagnostics: skipped ({})", reason)
-            }
-        })
+        self.diagnostics.as_ref()?.probe(path)
     }
 }
 
@@ -950,6 +935,10 @@ pub mod fuzz_exports {
 #[cfg(test)]
 #[path = "edit_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "edit_diagnostics_tests.rs"]
+mod diagnostics_tests;
 
 #[cfg(test)]
 #[path = "edit_proptests.rs"]

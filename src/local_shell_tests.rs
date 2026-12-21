@@ -3,6 +3,7 @@
 //! private-item access).
 
 use super::*;
+use crate::background_shell::BackgroundTaskStatus;
 use crate::task_registry::TaskStatus;
 use agent_base::tool::content_text;
 
@@ -524,5 +525,116 @@ async fn call_over_cap_spills_full_summary_with_path_marker() {
     assert!(
         fetched.contains("1\n"),
         "head of output lost:\n{fetched:.200}"
+    );
+}
+
+/// protects: large background output is spilled at completion and both the
+/// snapshot/TaskOutput and the wake can name the full-output artifact.
+/// fails_when: no spill is written, the artifact differs from the full
+/// output, or the spill path never reaches the snapshot.
+/// no_claim: wake composition (phi-agent bg_wake tests).
+#[tokio::test]
+async fn background_task_spills_large_output_at_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = StubSink::new(dir.path());
+    let reg = BackgroundTaskRegistry::new(4);
+    let tool = LocalShellTool::new(30_000)
+        .with_registry(reg.clone())
+        .with_spill(sink.clone());
+    let ctx = ToolContext::for_test();
+
+    let res = tool
+        .call(&json!({"command": "seq 1 1000", "background": true}), &ctx)
+        .await
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&content_text(&res)).unwrap();
+    let tid = parsed["task_id"].as_str().unwrap().to_string();
+
+    let snap = reg
+        .wait_input_or_terminal(&tid, Duration::from_secs(10))
+        .await
+        .expect("task should reach terminal");
+    assert_eq!(snap.status, BackgroundTaskStatus::Done);
+    let path = snap
+        .output_spill
+        .clone()
+        .expect("large background output must spill at completion");
+
+    let calls = sink.calls();
+    assert_eq!(calls.len(), 1, "exactly one completion spill");
+    assert_eq!(calls[0].kind, "shell_output");
+    let body = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(body, calls[0].body, "artifact body drifts from record");
+    assert!(body.starts_with("1\n"), "head missing:\n{body:.200}");
+    assert!(body.contains("\n1000\n"), "tail missing:\n{body:.200}");
+
+    let out = crate::background_tools::TaskOutputTool::new(reg.clone())
+        .call(&json!({"task_id": tid}), &ctx)
+        .await
+        .unwrap();
+    let out_json: serde_json::Value = serde_json::from_str(&content_text(&out)).unwrap();
+    assert_eq!(
+        out_json["output_spill"], path,
+        "TaskOutput must name the spill artifact"
+    );
+}
+
+/// protects: small background output already fits the wake tail, so it
+/// writes no artifact.
+/// fails_when: a trivial task touches the spill sink or records a path.
+/// no_claim: wake delivery of the tail.
+#[tokio::test]
+async fn background_task_small_output_skips_spill() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = StubSink::new(dir.path());
+    let reg = BackgroundTaskRegistry::new(4);
+    let tool = LocalShellTool::new(30_000)
+        .with_registry(reg.clone())
+        .with_spill(sink.clone());
+    let ctx = ToolContext::for_test();
+
+    let res = tool
+        .call(&json!({"command": "echo hi", "background": true}), &ctx)
+        .await
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&content_text(&res)).unwrap();
+    let tid = parsed["task_id"].as_str().unwrap().to_string();
+
+    let snap = reg
+        .wait_input_or_terminal(&tid, Duration::from_secs(10))
+        .await
+        .expect("task should reach terminal");
+    assert!(snap.output_spill.is_none(), "small output must not spill");
+    assert!(sink.calls().is_empty(), "spill sink must stay untouched");
+}
+
+/// protects: spill-sink failure keeps the honest fallback — no fabricated
+/// path, no panic.
+/// fails_when: a failing sink still records an output_spill path.
+/// no_claim: TaskOutput truncation behavior.
+#[tokio::test]
+async fn background_task_spill_failure_records_no_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let sink = StubSink::new_failing(dir.path());
+    let reg = BackgroundTaskRegistry::new(4);
+    let tool = LocalShellTool::new(30_000)
+        .with_registry(reg.clone())
+        .with_spill(sink.clone());
+    let ctx = ToolContext::for_test();
+
+    let res = tool
+        .call(&json!({"command": "seq 1 1000", "background": true}), &ctx)
+        .await
+        .unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&content_text(&res)).unwrap();
+    let tid = parsed["task_id"].as_str().unwrap().to_string();
+
+    let snap = reg
+        .wait_input_or_terminal(&tid, Duration::from_secs(10))
+        .await
+        .expect("task should reach terminal");
+    assert!(
+        snap.output_spill.is_none(),
+        "a failed spill must not record a path"
     );
 }

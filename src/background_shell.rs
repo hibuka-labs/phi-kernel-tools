@@ -23,9 +23,9 @@ use crate::task_registry::{TaskEntry, TaskRegistry as GenericRegistry, TaskStatu
 use crate::term_session::TermSession;
 
 // The query/act tools live in `background_tools`; re-exported here so the
-// public import path (`background_shell::{TaskOutputTool, TaskCancelTool}`)
+// public import path (`background_shell::{TaskTool, TaskOutputTool, TaskCancelTool}`)
 // stays stable.
-pub use crate::background_tools::{TaskCancelTool, TaskOutputTool};
+pub use crate::background_tools::{TaskCancelTool, TaskOutputTool, TaskTool};
 
 // ── Shell-specific types ──────────────────────────────────────────────
 
@@ -91,6 +91,9 @@ pub struct ShellTaskEntry {
     /// command (witness + window + killed-like exit). Such tasks never wake
     /// the agent — a one-line note replaces the report turn.
     stopped_by_agent: bool,
+    /// Full-output spill artifact path, written at completion when the output
+    /// exceeded the wake tail budget (see `run_background_task`).
+    output_spill: Option<String>,
 }
 
 /// Manual `Debug`: `Arc<dyn TermSession>` has no `Debug`, and the entry's
@@ -109,6 +112,7 @@ impl std::fmt::Debug for ShellTaskEntry {
             .field("waiting_input", &self.waiting_input)
             .field("kill_witness", &self.kill_witness)
             .field("stopped_by_agent", &self.stopped_by_agent)
+            .field("output_spill", &self.output_spill)
             .finish()
     }
 }
@@ -152,6 +156,7 @@ impl ShellTaskEntry {
             waiting_input: None,
             kill_witness: None,
             stopped_by_agent: false,
+            output_spill: None,
         }
     }
 
@@ -211,6 +216,16 @@ impl ShellTaskEntry {
     /// Sets the exit code (does not change status).
     pub fn set_exit_code(&mut self, exit_code: Option<i32>) {
         self.exit_code = exit_code;
+    }
+
+    /// The full-output spill artifact path, when one was written.
+    pub fn output_spill(&self) -> Option<&str> {
+        self.output_spill.as_deref()
+    }
+
+    /// Record the full-output spill artifact path.
+    pub fn set_output_spill(&mut self, path: Option<String>) {
+        self.output_spill = path;
     }
 
     /// Sets the process group id.
@@ -282,6 +297,8 @@ pub struct BackgroundTaskSnapshot {
     pub stopped_by_agent: bool,
     /// The kill command the attribution names, when attributed.
     pub stopped_by: Option<String>,
+    /// Full-output spill artifact path, when the completed task spilled one.
+    pub output_spill: Option<String>,
 }
 
 /// The last `max_bytes` bytes of `s`, never cutting a UTF-8 code point.
@@ -326,6 +343,7 @@ impl BackgroundTaskSnapshot {
             } else {
                 None
             },
+            output_spill: snap.entry.output_spill.clone(),
         }
     }
 
@@ -485,6 +503,13 @@ impl BackgroundTaskRegistry {
     pub fn set_pgid(&self, id: &str, pgid: Option<u32>) {
         self.inner.with_entry_mut(id, |entry| {
             entry.set_pgid(pgid);
+        });
+    }
+
+    /// Record the full-output spill artifact path for a task.
+    pub fn set_output_spill(&self, id: &str, path: Option<String>) {
+        self.inner.with_entry_mut(id, |entry| {
+            entry.set_output_spill(path);
         });
     }
 

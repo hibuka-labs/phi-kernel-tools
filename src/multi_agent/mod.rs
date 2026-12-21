@@ -1,27 +1,33 @@
 //! Multi-agent kernel tools.
 //!
-//! Four tools that the LLM uses to manage sub-agents: spawn, send_message,
-//! list, close. There is deliberately **no** `wait_agent` tool: child results
-//! are pushed into the parent's context automatically (watcher → TUI), and
-//! the parent "waits" by simply ending its turn. A blocking-wait tool would
-//! hand the model a truncation-prone escape hatch that bypasses the push
-//! pipeline. (`followup_task` still exists as a deprecated shim —
-//! it forwards to `send_message(trigger=true)` and is kept for one version
-//! outside this factory, design doc §8.3.)
+//! One aggregate tool, `Agent`, carries the sub-agent family: `action="spawn"`
+//! (create), `action="send"` (message an existing child; `trigger=true` queues
+//! a task), `action="list"` (snapshot), `action="close"` (release). There is
+//! deliberately **no** `wait_agent` action: child results are pushed into the
+//! parent's context automatically (watcher → TUI), and the parent "waits" by
+//! simply ending its turn. A blocking-wait tool would hand the model a
+//! truncation-prone escape hatch that bypasses the push pipeline.
+//! (`followup_task` still exists as a deprecated shim — it forwards to
+//! `send_message(trigger=true)` and is kept for one version outside this
+//! factory, design doc §8.3.)
 //!
-//! Each tool holds an `Arc<MultiAgentRuntime>` and delegates to its methods.
+//! Each action delegates to the corresponding typed tool (spawn_agent,
+//! send_message, list_agents, close_agent), which hold an
+//! `Arc<MultiAgentRuntime>` and validate their own typed args.
 
 use std::sync::Arc;
 
 use agent_base::Tool;
 use agent_works::multi_agent::MultiAgentRuntime;
 
+mod agent;
 mod close_agent;
 mod followup_task;
 mod list_agents;
 mod send_message;
 mod spawn_agent;
 
+pub use agent::AgentTool;
 pub use close_agent::{CloseAgentArgs, CloseAgentOutput, CloseAgentTool};
 #[allow(deprecated)]
 pub use followup_task::{FollowupTaskArgs, FollowupTaskOutput, FollowupTaskTool};
@@ -29,25 +35,20 @@ pub use list_agents::{ListAgentItem, ListAgentsArgs, ListAgentsOutput, ListAgent
 pub use send_message::{SendMessageArgs, SendMessageOutput, SendMessageTool};
 pub use spawn_agent::{SpawnAgentArgs, SpawnAgentOutput, SpawnAgentTool};
 
-/// Create the 4 active multi-agent tools, sharing the same runtime.
+/// Create the single aggregate multi-agent tool (`Agent`).
 ///
 /// `workspace_root` is injected into each child's system prompt as a plain
 /// fact ("Working directory: …") — children share the parent's process cwd
 /// and otherwise cannot discover how their relative paths resolve.
 ///
-/// No `wait_agent`: results are pushed to the parent automatically; the
-/// parent waits by ending its turn. `followup_task` is also **not** here
-/// (§8.3): its trigger semantics now live in `send_message(trigger=true)`.
+/// No wait action: results are pushed to the parent automatically; the parent
+/// waits by ending its turn. `followup_task` is also **not** here (§8.3): its
+/// trigger semantics live in `action="send"` with `trigger=true`.
 pub fn create_all_tools(
     runtime: Arc<MultiAgentRuntime>,
     workspace_root: std::path::PathBuf,
 ) -> Vec<Arc<dyn Tool>> {
-    vec![
-        Arc::new(SpawnAgentTool::new(runtime.clone(), workspace_root)),
-        Arc::new(SendMessageTool::new(runtime.clone())),
-        Arc::new(ListAgentsTool::new(runtime.clone())),
-        Arc::new(CloseAgentTool::new(runtime)),
-    ]
+    vec![Arc::new(AgentTool::new(runtime, workspace_root))]
 }
 
 #[cfg(test)]
@@ -514,20 +515,17 @@ mod tests {
         );
     }
 
-    // ── create_all_tools: 4 active tools (followup_task and wait_agent
-    //    dropped — §8.3 and the push-based result delivery) ──
+    // ── create_all_tools: one aggregate `Agent` tool (followup_task and
+    //    wait_agent dropped — §8.3 and the push-based result delivery) ──
 
     #[test]
-    fn test_create_all_tools_returns_four() {
+    fn test_create_all_tools_returns_the_agent_aggregate() {
         let rt = make_runtime();
         let tools = create_all_tools(rt, std::env::current_dir().unwrap());
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 1);
 
         let names: Vec<&str> = tools.iter().map(|t| t.name()).collect();
-        assert!(names.contains(&"SpawnAgent"));
-        assert!(names.contains(&"SendMessage"));
-        assert!(names.contains(&"ListAgents"));
-        assert!(names.contains(&"CloseAgent"));
+        assert_eq!(names, vec!["Agent"]);
         assert!(
             !names.contains(&"followup_task"),
             "deprecated followup_task must not be in the factory (§8.3)"

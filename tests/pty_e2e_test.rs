@@ -85,7 +85,7 @@ async fn pty_prompt_round_trip_through_the_tools() {
         "got: {waiting_text}"
     );
     assert!(
-        waiting_text.contains("TaskInput"),
+        waiting_text.contains("Task(action=\"input\")"),
         "the block must name the answering tool: {waiting_text}"
     );
 

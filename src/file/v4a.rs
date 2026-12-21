@@ -129,17 +129,18 @@ pub fn parse(patch: &str) -> Result<Vec<Op>, String> {
         // `*** Move to: <dst>` carries the destination of the current update.
         if t.starts_with("***") && t.contains("Move to:") {
             let dst = t.split("Move to:").nth(1).unwrap_or("").trim().to_string();
-            if let Some(o) = cur.as_mut() {
-                if o.kind == OpKind::Update && o.new_path.is_none() {
-                    if dst.is_empty() {
-                        return Err(format!(
-                            "Parse error: UPDATE {:?}: Move to line has empty destination",
-                            o.path
-                        ));
-                    }
-                    o.new_path = Some(dst);
-                    continue;
+            if let Some(o) = cur.as_mut()
+                && o.kind == OpKind::Update
+                && o.new_path.is_none()
+            {
+                if dst.is_empty() {
+                    return Err(format!(
+                        "Parse error: UPDATE {:?}: Move to line has empty destination",
+                        o.path
+                    ));
                 }
+                o.new_path = Some(dst);
+                continue;
             }
             return Err(
                 "Parse error: *** Move to: line is only valid after *** Update File:".to_string(),
@@ -153,17 +154,18 @@ pub fn parse(patch: &str) -> Result<Vec<Op>, String> {
             let mut it = rest.splitn(2, "->");
             let from = it.next().unwrap_or("").trim().to_string();
             let to = it.next().unwrap_or("").trim().to_string();
-            if let Some(o) = cur.as_mut() {
-                if o.kind == OpKind::Update && o.path == from {
-                    if to.is_empty() {
-                        return Err(format!(
-                            "Parse error: MOVE {:?}: missing destination path (expected 'src -> dst')",
-                            o.path
-                        ));
-                    }
-                    o.new_path = Some(to);
-                    continue;
+            if let Some(o) = cur.as_mut()
+                && o.kind == OpKind::Update
+                && o.path == from
+            {
+                if to.is_empty() {
+                    return Err(format!(
+                        "Parse error: MOVE {:?}: missing destination path (expected 'src -> dst')",
+                        o.path
+                    ));
                 }
+                o.new_path = Some(to);
+                continue;
             }
             flush_hunk(&mut hunk, &mut cur);
             if let Some(o) = cur.take() {
@@ -283,10 +285,10 @@ pub fn parse(patch: &str) -> Result<Vec<Op>, String> {
 }
 
 fn flush_hunk(hunk: &mut Option<Hunk>, cur: &mut Option<Op>) {
-    if let (Some(h), Some(o)) = (hunk.take(), cur.as_mut()) {
-        if !h.lines.is_empty() {
-            o.hunks.push(h);
-        }
+    if let (Some(h), Some(o)) = (hunk.take(), cur.as_mut())
+        && !h.lines.is_empty()
+    {
+        o.hunks.push(h);
     }
 }
 
@@ -409,18 +411,18 @@ where
             OpKind::Update => {
                 let original = read(&op.path).map_err(|e| format!("{}: {}", op.path, e))?;
                 let new_content = apply_update(&op.path, &original, &op.hunks)?;
-                if let Some(to) = &op.new_path {
-                    if to != &op.path {
-                        outcomes.push(Outcome::Move {
-                            from: op.path.clone(),
-                            to: to.clone(),
-                        });
-                        outcomes.push(Outcome::Write {
-                            path: to.clone(),
-                            content: new_content,
-                        });
-                        continue;
-                    }
+                if let Some(to) = &op.new_path
+                    && to != &op.path
+                {
+                    outcomes.push(Outcome::Move {
+                        from: op.path.clone(),
+                        to: to.clone(),
+                    });
+                    outcomes.push(Outcome::Write {
+                        path: to.clone(),
+                        content: new_content,
+                    });
+                    continue;
                 }
                 outcomes.push(Outcome::Write {
                     path: op.path.clone(),

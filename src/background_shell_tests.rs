@@ -148,6 +148,7 @@ fn output_tail_merges_stdout_and_stderr_with_cap() {
         waiting_input: None,
         stopped_by_agent: false,
         stopped_by: None,
+        output_spill: None,
     };
     let tail = snap.output_tail(1024);
     assert!(tail.contains("line1"), "stdout kept: {tail}");

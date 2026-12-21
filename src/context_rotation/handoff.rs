@@ -432,22 +432,42 @@ fn ledger_entry(tool: &str, args_json: &str) -> Option<String> {
                 None => "mapped repo structure".to_string(),
             }
         }
-        "SpawnAgent" => {
+        "Agent" => {
             let args = parse(args_json)?;
-            // `task_name` is optional on the wire (derived at spawn time when
-            // omitted); fall back to a truncated `task` so a spawn without an
-            // explicit name still lands in the ledger.
-            match str_field(&args, "task_name").or_else(|| str_field(&args, "name")) {
-                Some(n) => format!("spawned sub-agent {n}"),
-                None => match str_field(&args, "task") {
-                    Some(t) => format!("spawned sub-agent ({})", truncate_chars(&one_line(&t), 40)),
-                    None => "spawned sub-agent".to_string(),
+            match str_field(&args, "action").as_deref() {
+                Some("spawn") => {
+                    // `task_name` is optional on the wire (derived at spawn
+                    // time when omitted); fall back to a truncated `task` so
+                    // a spawn without an explicit name still lands in the
+                    // ledger.
+                    match str_field(&args, "task_name").or_else(|| str_field(&args, "name")) {
+                        Some(n) => format!("spawned sub-agent {n}"),
+                        None => match str_field(&args, "task") {
+                            Some(t) => {
+                                format!("spawned sub-agent ({})", truncate_chars(&one_line(&t), 40))
+                            }
+                            None => "spawned sub-agent".to_string(),
+                        },
+                    }
+                }
+                Some("send") => match str_field(&args, "agent_path") {
+                    Some(p) => format!("messaged {p}"),
+                    None => "messaged sub-agent".to_string(),
                 },
+                Some("close") => match str_field(&args, "agent_path") {
+                    Some(p) => format!("closed {p}"),
+                    None => "closed sub-agent".to_string(),
+                },
+                Some("list") | None => return None,
+                Some(_) => return None,
             }
         }
-        "NotesWrite" => {
+        "Notes" => {
             let args = parse(args_json)?;
-            str_field(&args, "path").map(|p| format!("note {p}"))?
+            match str_field(&args, "action").as_deref() {
+                Some("write") => str_field(&args, "path").map(|p| format!("note {p}"))?,
+                _ => return None,
+            }
         }
         // Private context-management churn — not work.
         "history_list_windows"
@@ -455,7 +475,6 @@ fn ledger_entry(tool: &str, args_json: &str) -> Option<String> {
         | "history_read_item"
         | "history_search_contents"
         | "notes_list_files"
-        | "NotesRead"
         | "notes_search_contents" => {
             return None;
         }
@@ -571,7 +590,11 @@ mod tests {
             vec![
                 call("history_list_windows", serde_json::json!({})),
                 call("notes_list_files", serde_json::json!({})),
-                call("NotesRead", serde_json::json!({"path": "thread_hint.md"})),
+                call(
+                    "Notes",
+                    serde_json::json!({"action": "read", "path": "thread_hint.md"}),
+                ),
+                call("Agent", serde_json::json!({"action": "list"})),
             ],
         )];
         assert!(extract_ledger(&msgs, 12, true).is_none());
@@ -582,8 +605,8 @@ mod tests {
         let msgs = vec![assistant(
             "",
             vec![call(
-                "NotesWrite",
-                serde_json::json!({"path": "thread_hint.md", "content": "..."}),
+                "Notes",
+                serde_json::json!({"action": "write", "path": "thread_hint.md", "text": "..."}),
             )],
         )];
         let ledger = extract_ledger(&msgs, 12, true).unwrap();
@@ -687,12 +710,32 @@ mod tests {
         let msgs = vec![assistant(
             "",
             vec![call(
-                "SpawnAgent",
-                serde_json::json!({"task_name": "analyzer", "task": "read the code"}),
+                "Agent",
+                serde_json::json!({"action": "spawn", "task_name": "analyzer", "task": "read the code"}),
             )],
         )];
         let ledger = extract_ledger(&msgs, 12, true).unwrap();
         assert!(ledger.contains("- spawned sub-agent analyzer"));
+    }
+
+    #[test]
+    fn send_and_close_are_recorded() {
+        let msgs = vec![assistant(
+            "",
+            vec![
+                call(
+                    "Agent",
+                    serde_json::json!({"action": "send", "agent_path": "root/analyzer", "message": "x"}),
+                ),
+                call(
+                    "Agent",
+                    serde_json::json!({"action": "close", "agent_path": "root/analyzer"}),
+                ),
+            ],
+        )];
+        let ledger = extract_ledger(&msgs, 12, true).unwrap();
+        assert!(ledger.contains("- messaged root/analyzer"), "{ledger}");
+        assert!(ledger.contains("- closed root/analyzer"), "{ledger}");
     }
 
     /// Value: protects=the optional-name path — `task_name` is no longer
@@ -706,8 +749,8 @@ mod tests {
         let msgs = vec![assistant(
             "",
             vec![call(
-                "SpawnAgent",
-                serde_json::json!({"task": "read the code"}),
+                "Agent",
+                serde_json::json!({"action": "spawn", "task": "read the code"}),
             )],
         )];
         let ledger = extract_ledger(&msgs, 12, true).unwrap();

@@ -128,7 +128,24 @@ pub fn resolve_ref(kind: RefKind, messages: &[ChatMessage], boundary: usize) -> 
         .map(|(i, _)| i)
 }
 
-/// Index of the last `WriteHandoff` call's own message — the ref
+/// Whether one tool call writes the structured handoff carrier:
+/// `Notes(action="write", path="thread_hint.md", ...)` (the legacy
+/// `WriteHandoff` name is still recognized for old transcripts).
+fn is_handoff_call(call: &agent_base::types::ToolCallMessage) -> bool {
+    if call.name == "WriteHandoff" {
+        return true;
+    }
+    if call.name != "Notes" {
+        return false;
+    }
+    let Ok(args) = serde_json::from_str::<serde_json::Value>(&call.arguments) else {
+        return false;
+    };
+    args.get("action").and_then(|v| v.as_str()) == Some("write")
+        && args.get("path").and_then(|v| v.as_str()) == Some("thread_hint.md")
+}
+
+/// Index of the last handoff-write call's own message — the ref
 /// resolution boundary. `None` when the guide came from the free-text
 /// fallback path (refs then degrade to no-anchor).
 pub fn last_handoff_call_boundary(messages: &[ChatMessage]) -> Option<usize> {
@@ -144,7 +161,7 @@ pub fn last_handoff_call_boundary(messages: &[ChatMessage]) -> Option<usize> {
             else {
                 return false;
             };
-            calls.iter().any(|c| c.name == "WriteHandoff")
+            calls.iter().any(is_handoff_call)
         })
         .map(|(i, _)| i)
 }
@@ -202,7 +219,7 @@ mod tests {
         ChatMessage::user(text)
     }
 
-    /// Value: protects=ref semantics "as of the write_handoff call";
+    /// Value: protects=ref semantics "as of the handoff-write call";
     /// fails_when=resolution takes the newest match in the whole window
     /// (post-call activity silently re-anchors); why_new=the original plan
     /// resolved at window close; seam=none; no_claim=model behaviour.
@@ -211,7 +228,11 @@ mod tests {
         let msgs = vec![
             user("task"),
             read_result(), // index 1 — the evidence the ref means
-            ChatMessage::assistant_tool_call("c1", "WriteHandoff", "{}"),
+            ChatMessage::assistant_tool_call(
+                "c1",
+                "Notes",
+                r#"{"action":"write","path":"thread_hint.md","text":"..."}"#,
+            ),
             read_result(), // index 3 — post-call activity, must NOT win
         ];
         let boundary = last_handoff_call_boundary(&msgs).unwrap();

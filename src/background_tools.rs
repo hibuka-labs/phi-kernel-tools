@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use agent_base::{AgentResult, Content, Tool, ToolContext};
+use agent_base::{AgentError, AgentResult, Content, InteractionChannel, Tool, ToolContext};
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
@@ -15,8 +15,10 @@ use crate::background_shell::{
     BackgroundTaskRegistry, BackgroundTaskSnapshot, BackgroundTaskStatus,
 };
 use crate::interaction::format_waiting_block_for_task;
+use crate::interaction::policy::PromptPolicy;
 use crate::local_shell::{MARKER, truncate_with_marker};
 use crate::spill::{SpillSink, spill_marker};
+use crate::task_input::TaskInputTool;
 use crate::task_registry::TaskStatus;
 
 /// `TaskOutput` — query or wait for a background task's result.
@@ -84,7 +86,7 @@ fn format_status(snap: &BackgroundTaskSnapshot, max_chars: Option<usize>, marker
         (true, None) => json!({ "stopped_by_agent": true }),
         _ => json!({ "stopped_by_agent": false }),
     };
-    match &snap.status {
+    let mut value = match &snap.status {
         BackgroundTaskStatus::Running => json!({
             "status": "running",
             "elapsed_ms": elapsed_ms,
@@ -120,7 +122,13 @@ fn format_status(snap: &BackgroundTaskSnapshot, max_chars: Option<usize>, marker
             "stdout": stdout,
             "stderr": stderr,
         }),
+    };
+    if let Some(path) = &snap.output_spill
+        && let Some(obj) = value.as_object_mut()
+    {
+        obj.insert("output_spill".to_string(), json!(path));
     }
+    value
 }
 
 /// Render a task status envelope within `max_chars`.
@@ -164,8 +172,8 @@ impl Tool for TaskOutputTool {
     fn description(&self) -> &'static str {
         "Check or wait for a background SHELL task's result. Use `wait: true` to block until completion — PTY sessions only.\n\
          For a PTY task (Shell with pty: true) the stdout field is the live terminal screen.\n\
-         `wait` is refused on a non-pty background command: those report on exit (the notification wakes you) and their full output waits on disk for `Read` — polling or blocking here just burns turns.\n\
-         When the task is blocked on an interactive prompt the call returns a `[waiting for input]` block early instead of waiting — answer it with TaskInput.\n\
+         `wait` is refused on a non-pty background command: those report on exit (the notification wakes you with an output tail; large output is spilled to a readable artifact path named in the wake) — polling or blocking here just burns turns.\n\
+         When the task is blocked on an interactive prompt the call returns a `[waiting for input]` block early instead of waiting — answer it with Task(action=\"input\").\n\
          Scope guard (session 20260919_f65b754c: 12 wasted polls): this only\n\
          accepts `bg_*` ids returned by `Shell` with `background: true`.\n\
          Sub-agent results are NOT fetchable here — they are pushed to you\n\
@@ -230,17 +238,17 @@ impl Tool for TaskOutputTool {
         if should_wait {
             // D3 (tool-adjustment-design §2.3, 2026-12-05): `wait` is a pty
             // primitive. A non-pty background command has two better
-            // channels — the exit notification wakes the turn, and the spill
-            // waits on disk for `Read` — so blocking here is refused,
-            // not silently ignored.
+            // channels — the exit notification wakes the turn with an output
+            // tail, and large output is spilled to a readable artifact — so
+            // blocking here is refused, not silently ignored.
             if let Some(snap) = self.registry.snapshot(&task_id)
                 && !snap.pty
             {
                 return Ok(vec![Content::text(format!(
                     "[Error]: `wait` is only for a pty session (Shell with pty: true). \
-                     `{task_id}` is a background command — it reports on exit and its full \
-                     output is on disk for `Read`. Read the current state instead: call \
-                     again with wait omitted."
+                     `{task_id}` is a background command — it reports on exit with an \
+                     output tail (large output is spilled to a readable artifact path). \
+                     Read the current state instead: call again with wait omitted."
                 ))]);
             }
 
@@ -308,7 +316,7 @@ impl Tool for TaskOutputTool {
 /// tasks only, and a sub-agent's report is pushed, never fetched.
 fn not_found_message(task_id: &str) -> String {
     format!(
-        "Task {} not found. Its output was already fetched via an earlier TaskOutput call, \n         or the entry was cleaned up ~30 minutes after completion. \
+        "Task {} not found. Its output was already fetched via an earlier Task(action=\"output\") call, \n         or the entry was cleaned up ~30 minutes after completion. \
          This registry holds background SHELL tasks only — a spawned sub-agent's \
          report is pushed to you automatically; end your turn to receive it.",
         task_id
@@ -338,7 +346,7 @@ impl Tool for TaskCancelTool {
          Use it when a job is wrong, wedged, or hogging something you now need: a server on a \
          port you want, a test run that is going to fail anyway, a watcher you started before \
          the plan changed.\n\n\
-         Do NOT cancel to find out whether it finished — `TaskOutput` says that, and a kill \
+         Do NOT cancel to find out whether it finished — `Task(action=\"output\")` says that, and a kill \
          ordered on a guess is a job you cannot get back. Do NOT cancel to undo what it did: \
          this stops the process and rolls nothing back. A build that already wrote files has \
          written them.\n\n\
@@ -395,6 +403,167 @@ impl Tool for TaskCancelTool {
                 self.registry.cancel(&task_id);
                 Ok(vec![Content::text(format!("Task {} cancelled.", task_id))])
             }
+        }
+    }
+}
+
+/// `Task` — one aggregate tool for background tasks: `action="output"`
+/// (check or wait), `action="input"` (feed a running PTY task), and
+/// `action="cancel"` (terminate a running task).
+///
+/// Each action delegates to the corresponding single-purpose tool; the merged
+/// schema is the union of their properties plus `action`. `action="cancel"`
+/// still demands a non-empty `purpose` (why this kill is happening) — the
+/// kernel injects `purpose` as an optional property for this tool, so the
+/// requirement is enforced here per action.
+#[derive(Clone)]
+pub struct TaskTool {
+    output: TaskOutputTool,
+    input: TaskInputTool,
+    cancel: TaskCancelTool,
+}
+
+impl TaskTool {
+    pub fn new(registry: Arc<BackgroundTaskRegistry>) -> Self {
+        Self {
+            output: TaskOutputTool::new(Arc::clone(&registry)),
+            input: TaskInputTool::new(Arc::clone(&registry)),
+            cancel: TaskCancelTool::new(registry),
+        }
+    }
+
+    pub fn with_spill(mut self, spill: Arc<dyn SpillSink>) -> Self {
+        self.output = self.output.with_spill(spill);
+        self
+    }
+
+    pub fn with_policy(mut self, policy: PromptPolicy) -> Self {
+        self.input = self.input.with_policy(policy);
+        self
+    }
+
+    pub fn with_interact(mut self, interact: Arc<dyn InteractionChannel>) -> Self {
+        self.input = self.input.with_interact(interact);
+        self
+    }
+
+    fn invalid_args(&self, raw: String) -> AgentError {
+        AgentError::ToolArgsInvalid {
+            name: self.name().to_string(),
+            raw,
+        }
+    }
+}
+
+#[async_trait]
+impl Tool for TaskTool {
+    fn name(&self) -> &'static str {
+        "Task"
+    }
+
+    fn description(&self) -> &'static str {
+        "Check, wait on, send input to, or stop a background SHELL task started by Shell \
+         with `background: true` or `pty: true`. Pick the verb with `action`.\n\
+         \n\
+         action \"output\": check (`wait` false) or wait for (`wait: true`) a task's result. \
+         For a PTY task the stdout field is the live terminal screen. `wait` is refused on a \
+         non-pty background command: those report on exit (the notification wakes you) and \
+         the wake carries an output tail and spills large output to a readable artifact \
+         path — polling or blocking here just burns turns. When a task is blocked on an interactive prompt the call returns a \
+         `[waiting for input]` block early instead of waiting. Only accepts `bg_*` ids from \
+         Shell; sub-agent reports are pushed automatically and are NOT fetchable here — \
+         end your turn to receive them.\n\
+         \n\
+         action \"input\": send input to a running PTY task to answer an interactive prompt \
+         reported by `[waiting for input]`: look at the screen tail, decide the answer by \
+         task intent, and send exactly one of `text` (include \\n when the program reads a \
+         line) or `key`. Passwords, 2FA codes and SSH host-key confirmations are NEVER \
+         accepted here — they return `[needs user]` and must be typed by the human.\n\
+         \n\
+         action \"cancel\": terminate a running background task by its `bg_*` id — a wrong \
+         job, a wedged one, a server on a port you need, a watcher made obsolete. A required \
+         `purpose` says why. Do NOT cancel to find out whether it finished (`output` says \
+         that) and do NOT cancel to undo what it did (nothing is rolled back). Output not \
+         yet read dies with the process."
+    }
+
+    fn schema(&self) -> Value {
+        let parts = [
+            Tool::schema(&self.output),
+            Tool::schema(&self.input),
+            Tool::schema(&self.cancel),
+        ];
+        let mut props = serde_json::Map::new();
+        for part in &parts {
+            if let Some(obj) = part.get("properties").and_then(Value::as_object) {
+                for (k, v) in obj {
+                    props.entry(k.clone()).or_insert_with(|| v.clone());
+                }
+            }
+        }
+        props.insert(
+            "action".to_string(),
+            json!({
+                "type": "string",
+                "enum": ["output", "input", "cancel"],
+                "description": "output = check or wait for a task's result; input = send text/key to a running PTY task; cancel = terminate a running task (needs a purpose)"
+            }),
+        );
+        json!({
+            "type": "object",
+            "properties": Value::Object(props),
+            "required": ["action", "task_id"]
+        })
+    }
+
+    fn metadata(&self) -> agent_base::ToolMetadata {
+        agent_base::ToolMetadata {
+            name: self.name().to_string(),
+            description: self.description().to_string(),
+            origin: "phi-kernel-tools".to_string(),
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            requirements: vec![],
+        }
+    }
+
+    fn timeout_ms(&self) -> Option<u64> {
+        // Longest of the inner tools' fuses: TaskInput may suspend on human
+        // consent (600s watchdog + 30s margin); TaskOutput waits at most 300s
+        // internally. One fuse for the merged tool must cover both.
+        Some(630_000)
+    }
+
+    async fn call(&self, args: &Value, ctx: &ToolContext) -> AgentResult<Vec<Content>> {
+        let action = match args.get("action").and_then(Value::as_str) {
+            Some(a) => a,
+            None => {
+                return Err(self.invalid_args(format!(
+                    "`action` is required: \"output\" (task_id; optional wait, timeout_ms), \
+                     \"input\" (task_id; exactly one of text or key), or \"cancel\" \
+                     (task_id and purpose); got {args}"
+                )));
+            }
+        };
+        match action {
+            "output" => Tool::call(&self.output, args, ctx).await,
+            "input" => Tool::call(&self.input, args, ctx).await,
+            "cancel" => {
+                let has_purpose = args
+                    .get("purpose")
+                    .and_then(Value::as_str)
+                    .is_some_and(|p| !p.trim().is_empty());
+                if !has_purpose {
+                    return Err(self.invalid_args(format!(
+                        "action \"cancel\" requires a non-empty `purpose` argument (why this \
+                         task is being stopped); got {args}"
+                    )));
+                }
+                Tool::call(&self.cancel, args, ctx).await
+            }
+            other => Err(self.invalid_args(format!(
+                "unknown `action` {other:?} — expected \"output\", \"input\", or \"cancel\"; \
+                 got {args}"
+            ))),
         }
     }
 }

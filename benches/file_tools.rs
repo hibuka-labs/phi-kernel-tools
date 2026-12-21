@@ -2,7 +2,7 @@
 
 use agent_base::{Tool, ToolContext};
 use criterion::{Criterion, black_box, criterion_group, criterion_main};
-use phi_kernel_tools::file::{ListFilesTool, ReadFileTool, WriteFileTool};
+use phi_kernel_tools::file::{EditTool, ListFilesTool, ReadTool};
 use tempfile::TempDir;
 
 fn make_ctx() -> ToolContext {
@@ -16,7 +16,7 @@ fn bench_read_file(c: &mut Criterion) {
     let content = "This is a test file.\n".repeat(1000);
     std::fs::write(&file_path, &content).unwrap();
 
-    let tool = ReadFileTool::new(temp.path().to_path_buf());
+    let tool = ReadTool::new(temp.path().to_path_buf());
     let ctx = make_ctx();
 
     c.bench_function("file/read_1000_lines", |b| {
@@ -30,13 +30,13 @@ fn bench_read_file(c: &mut Criterion) {
 fn bench_write_file(c: &mut Criterion) {
     let rt = tokio::runtime::Runtime::new().unwrap();
     let temp = TempDir::new().unwrap();
-    let tool = WriteFileTool::new(temp.path().to_path_buf());
+    let tool = EditTool::new(temp.path().to_path_buf());
     let ctx = make_ctx();
     let content = "Hello, world!\n".repeat(100);
 
     c.bench_function("file/write_100_lines", |b| {
         b.iter(|| {
-            let args = serde_json::json!({"path": "bench_output.txt", "content": content});
+            let args = serde_json::json!({"path": "bench_output.txt", "mode": "write", "content": content, "purpose": "benchmark"});
             let _ = black_box(rt.block_on(tool.call(&args, &ctx)));
         });
     });

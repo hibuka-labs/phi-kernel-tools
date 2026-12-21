@@ -9,9 +9,10 @@ use serde_json::{Value, json};
 use tokio::io::AsyncBufReadExt;
 use tokio_util::sync::CancellationToken;
 
-use crate::background_shell::{
-    BackgroundTaskRegistry, BackgroundTaskStatus, is_kill_class_command, killed_like_status,
+pub(crate) use crate::background_exec::{
+    ProcessGroupGuard, kill_process_group, run_background_task,
 };
+use crate::background_shell::{BackgroundTaskRegistry, is_kill_class_command};
 use crate::interaction::{PromptClass, notice_text};
 use crate::pty_task::{PromptNoticeSink, run_pty_background_task};
 use crate::spill::{SpillSink, spill_marker};
@@ -121,7 +122,7 @@ const WATCHDOG_SLACK_MS: u64 = 5_000;
 /// Guidance appended to foreground results when the command is a sleep-poll.
 const SLEEP_POLL_HINT: &str = "[hint] Foreground sleep-polling burns a whole turn and blocks the \
 conversation. Start the long job with background=true and let its completion notice wake you; \
-read progress with TaskOutput.";
+read progress with Task(action=\"output\").";
 
 /// True when a command's first word is `sleep` — the "wait by blocking a turn"
 /// anti-pattern (`sleep 300; tail log`). Hint-only: `sleep` inside real scripts
@@ -208,7 +209,7 @@ impl Tool for LocalShellTool {
     fn description(&self) -> &'static str {
         "Run a command and return its output (shown to you, not the user).\n\
          Routing: file reads go to `Read`, file changes to `Edit` (sed -i, tee and redirections write bytes you cannot see — never edit here), loops or long scripts to `Cell`; a single command or one pipeline stays here.\n\
-         - timeout_ms: default 120000 in foreground (max 600000); background default 0 = never kill.\n         - background: true runs detached across turns — its exit re-invokes you; do not poll its output. Foreground `sleep` is blocked; never wait by sleeping — background the job instead.\n         - pty: true (background only) gives a terminal for interactive programs (ssh, REPLs, installers); TaskInput answers prompts.\n         - `cd` carries over only after a successful command ending in that directory; env vars and functions do not persist (each shell starts from the user's profile).\n         - A zero exit code means the command finished, not that it did what you meant."
+         - timeout_ms: default 120000 in foreground (max 600000); background default 0 = never kill.\n         - background: true runs detached across turns — its exit re-invokes you; do not poll its output. Foreground `sleep` is blocked; never wait by sleeping — background the job instead.\n         - pty: true (background only) gives a terminal for interactive programs (ssh, REPLs, installers); Task(action=\"input\") answers prompts.\n         - `cd` carries over only after a successful command ending in that directory; env vars and functions do not persist (each shell starts from the user's profile).\n         - A zero exit code means the command finished, not that it did what you meant."
     }
 
     fn schema(&self) -> Value {
@@ -396,7 +397,7 @@ impl Tool for LocalShellTool {
                         "background": true,
                         "pty": true,
                         "task_id": task_id,
-                        "message": "Command started under a PTY. Read the screen with TaskOutput; answer prompts with TaskInput."
+                        "message": "Command started under a PTY. Read the screen with Task(action=\"output\"); answer prompts with Task(action=\"input\")."
                     })
                 ))]);
             }
@@ -419,11 +420,20 @@ impl Tool for LocalShellTool {
             let cmd = command.clone();
             let dir = working_dir.map(String::from);
             let tid = task_id.clone();
+            let spill = self.spill.clone();
 
             // Spawn a 'static executor task — all data is owned/cloned in.
             tokio::spawn(async move {
-                run_background_task(&reg, &tid, &cmd, dir.as_deref(), timeout_ms, cancel_token)
-                    .await;
+                run_background_task(
+                    &reg,
+                    &tid,
+                    &cmd,
+                    dir.as_deref(),
+                    timeout_ms,
+                    cancel_token,
+                    spill,
+                )
+                .await;
             });
 
             return Ok(vec![Content::text(format!(
@@ -431,7 +441,7 @@ impl Tool for LocalShellTool {
                 json!({
                     "background": true,
                     "task_id": task_id,
-                    "message": "Command started in background. Use TaskOutput to check."
+                    "message": "Command started in background. Use Task(action=\"output\", task_id=<id>) to check."
                 })
             ))]);
         }
@@ -677,47 +687,6 @@ impl Tool for LocalShellTool {
     }
 }
 
-/// Stream a child pipe's lines into `tx`, tagged `is_stderr`, until EOF.
-///
-/// Output bytes are decoded **lossily** — a strict `lines()` reader used to
-/// treat a decode error as EOF, which dropped the read end mid-run and made
-/// the child's later writes die with EPIPE/SIGPIPE (2026-10-12 real incident:
-/// under a UTF-8 locale, bash 3.2 swallows "variable value + first byte of the
-/// multibyte char" when `$VAR` abuts a full-width char, so release.sh emitted
-/// invalid UTF-8 and cargo test hit "BrokenPipe: listing tests").
-/// Bad bytes become U+FFFD and the pipe stays open; only EOF or a real I/O
-/// error ends the stream.
-async fn forward_lines<R: tokio::io::AsyncRead + Unpin>(
-    reader: R,
-    is_stderr: bool,
-    tx: tokio::sync::mpsc::UnboundedSender<(bool, String)>,
-) {
-    let mut reader = tokio::io::BufReader::new(reader);
-    let mut buf: Vec<u8> = Vec::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
-            Ok(0) => break, // EOF — the child closed its end of the pipe.
-            Ok(_) => {
-                if buf.ends_with(b"\n") {
-                    buf.pop();
-                    if buf.ends_with(b"\r") {
-                        buf.pop();
-                    }
-                }
-                let line = String::from_utf8_lossy(&buf).into_owned();
-                if tx.send((is_stderr, line)).is_err() {
-                    break; // receiver gone: task finished/cancelled
-                }
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, is_stderr, "capture: pipe read failed, closing stream");
-                break;
-            }
-        }
-    }
-}
-
 /// How long a partial (newline-free) line may sit before it is flushed
 /// downstream anyway. Interactive prompts ("Password: ", "[Y/n]") almost
 /// never carry a trailing newline, and a pure `read_until(b'\n')` would hold
@@ -731,7 +700,7 @@ const PARTIAL_FLUSH_MS: u64 = 150;
 ///
 /// Cancellation-safe: `read_until` leaves whatever it consumed in `buf`, so a
 /// flush-on-timeout drops no bytes. Decoding is lossy for the same reason as
-/// [`forward_lines`] (a strict decoder must never read as EOF).
+/// `forward_lines` (a strict decoder must never read as EOF).
 async fn forward_chunks<R: tokio::io::AsyncRead + Unpin>(
     reader: R,
     is_stderr: bool,
@@ -774,197 +743,6 @@ async fn forward_chunks<R: tokio::io::AsyncRead + Unpin>(
                 tracing::warn!(error = %e, is_stderr, "capture: pipe read failed, closing stream");
                 break;
             }
-        }
-    }
-}
-
-/// Background executor: spawns the command, streams output to the registry,
-/// and handles timeout / cancellation / normal completion.
-///
-/// Runs as a detached tokio task — all parameters are owned or cloned.
-async fn run_background_task(
-    registry: &BackgroundTaskRegistry,
-    task_id: &str,
-    command: &str,
-    working_dir: Option<&str>,
-    timeout_ms: u64,
-    cancel_token: CancellationToken,
-) {
-    let mut cmd = tokio::process::Command::new("sh");
-    cmd.arg("-c")
-        .arg(command)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .stdin(Stdio::null())
-        .kill_on_drop(false);
-
-    #[cfg(unix)]
-    cmd.process_group(0);
-
-    if let Some(dir) = working_dir {
-        cmd.current_dir(dir);
-    }
-
-    let mut child = match cmd.spawn() {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e, command = %command, "background: spawn failed");
-            registry.set_error(task_id, format!("spawn failed: {}", e));
-            return;
-        }
-    };
-
-    let pid = child.id();
-    registry.set_pgid(task_id, pid);
-
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-
-    let mut guard = ProcessGroupGuard {
-        pgid: pid,
-        child,
-        done: false,
-    };
-
-    let (line_tx, mut line_rx) = tokio::sync::mpsc::unbounded_channel::<(bool, String)>();
-
-    if let Some(stdout) = stdout {
-        tokio::spawn(forward_lines(stdout, false, line_tx.clone()));
-    }
-    if let Some(stderr) = stderr {
-        tokio::spawn(forward_lines(stderr, true, line_tx));
-    }
-
-    let mut stdout_buf = String::new();
-    let mut stderr_buf = String::new();
-    // timeout_ms == 0 → run indefinitely: no fuse. (from_millis(0) would fire
-    // instantly, so both the branch guard and the u64::MAX deadline matter.)
-    let unlimited = timeout_ms == 0;
-    let sleep = tokio::time::sleep(Duration::from_millis(if unlimited {
-        u64::MAX
-    } else {
-        timeout_ms
-    }));
-    tokio::pin!(sleep);
-
-    loop {
-        tokio::select! {
-            line = line_rx.recv() => {
-                match line {
-                    Some((is_stderr, line)) => {
-                        // Bounded by registry's append_buffer (head 8K + tail 24K).
-                        if is_stderr {
-                            stderr_buf.push_str(&line);
-                            stderr_buf.push('\n');
-                            registry.append_output(task_id, None, Some(&line));
-                        } else {
-                            stdout_buf.push_str(&line);
-                            stdout_buf.push('\n');
-                            registry.append_output(task_id, Some(&line), None);
-                        }
-                    }
-                    None => break, // all output drained — process exited
-                }
-            }
-            _ = &mut sleep, if !unlimited => {
-                kill_process_group(pid);
-                tracing::warn!(command = %command, timeout_ms = timeout_ms, "background: timed out");
-                // Drain remaining buffered output
-                while let Ok((is_stderr, line)) = line_rx.try_recv() {
-                    if is_stderr {
-                        registry.append_output(task_id, None, Some(&line));
-                    } else {
-                        registry.append_output(task_id, Some(&line), None);
-                    }
-                }
-                registry.update_status(task_id, BackgroundTaskStatus::TimedOut);
-                guard.done = true;
-                return;
-            }
-            _ = cancel_token.cancelled() => {
-                kill_process_group(pid);
-                tracing::info!(command = %command, "background: cancelled");
-                registry.update_status(task_id, BackgroundTaskStatus::Cancelled);
-                guard.done = true;
-                return;
-            }
-        }
-    }
-
-    // Reap exit code. The exit shape rides the finish so the kill
-    // attribution can tell "stopped by a signal" from a clean exit or crash.
-    match guard.child.wait().await {
-        Ok(status) => {
-            guard.done = true;
-            registry.finish(task_id, status.code(), killed_like_status(&status));
-        }
-        Err(e) => {
-            guard.done = true;
-            tracing::error!(error = %e, command = %command, "background: wait failed");
-            registry.set_error(task_id, format!("wait failed: {}", e));
-        }
-    }
-}
-
-/// Kill the spawned command's process group on timeout/cancel, so children-of-
-/// children (e.g. a `java` server launched by `mvn spring-boot:run`) don't leak
-/// as orphans once the direct child is gone. `process_group(0)` made the child a
-/// group leader (pgid == its pid), so a negative `kill` reaches every descendant.
-///
-/// The libc syscall is used directly rather than the external `kill` binary:
-/// procps' `/usr/bin/kill` on some Linux builds silently fails (returns 0 but
-/// signals nothing) for process groups created in the *same session* via
-/// `setpgid`, which made the timeout kill a no-op on CI and leaked whole process
-/// trees. The raw syscall — the same one the shell builtin uses — has no such
-/// argv-parsing surface and works in every environment tested.
-#[cfg(unix)]
-pub(crate) fn kill_process_group(pgid: Option<u32>) {
-    let Some(pgid) = pgid else { return };
-    // SAFETY: `pgid` is the pid of the process the tool spawned and is still
-    // running (only reached on timeout/cancel before reap). A negative pid
-    // targets the whole group. Returns -1 for ESRCH after a successful kill,
-    // which is fine.
-    unsafe {
-        libc::kill(-(pgid as i32), libc::SIGKILL);
-    }
-}
-
-/// Non-unix (Windows) fallback: `taskkill /T` kills the child *and every
-/// descendant*. A bare `kill -9 <pid>` reaps only the direct child — the
-/// shell wrapper dies, but the real work (cargo → rustc, cp, …) keeps
-/// running: it keeps burning CPU, keeps writing the workspace, and keeps
-/// holding the console the TUI shares, so a cancelled command looks
-/// "terminated" to the agent while the machine stays busy and the terminal
-/// stops answering.
-#[cfg(not(unix))]
-pub(crate) fn kill_process_group(pid: Option<u32>) {
-    let Some(pid) = pid else { return };
-    let pid = pid.to_string();
-    let _ = std::process::Command::new("taskkill")
-        .args(["/F", "/T", "/PID", &pid])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-/// RAII guard over a spawned child that owns process-group cleanup.
-///
-/// The engine drives a tool's future with `tokio::select!` and, on cancel, drops
-/// it — so a kill inside `call()`'s own `select!` isn't guaranteed to run. This
-/// guard runs its group-kill from `Drop` instead, guaranteeing an abandoned
-/// command's whole tree is reaped no matter how the future ends (normal, timeout,
-/// cancel, or panic). `done` flips to `true` after the child is reaped so a clean
-/// completion doesn't kill anything.
-struct ProcessGroupGuard {
-    pgid: Option<u32>,
-    child: tokio::process::Child,
-    done: bool,
-}
-
-impl Drop for ProcessGroupGuard {
-    fn drop(&mut self) {
-        if !self.done {
-            kill_process_group(self.pgid);
         }
     }
 }

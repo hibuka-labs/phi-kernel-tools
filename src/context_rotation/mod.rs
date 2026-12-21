@@ -4,18 +4,18 @@
 //! context window rotations. Each store gets the verbs that need it and no
 //! more — see `notes_tools::create_notes_tools` and `history_tool`:
 //!
-//! - **notes**: the per-session scratchpad (`NotesRead`, `NotesWrite`)
-//!   — two tools, because only reading and writing need the store to resolve a
-//!   path the prompt cannot name. Listing folds into `NotesRead`; there is
-//!   no search, because a scratchpad is found by name.
+//! - **notes**: the per-session scratchpad, one tool (`Notes`, `action`
+//!   selects read/write) — only the store access needs resolving a path the
+//!   prompt cannot name. Listing folds into `action="read"` (no path);
+//!   appending into `action="write"` (`append: true`); there is no search,
+//!   because a scratchpad is found by name.
 //! - **history**: the archived windows, one tool (`History`, `op` selects
 //!   list_windows / list_items / read / search) — structured data, so not plain
 //!   files, but one question asked four ways does not need four names.
 //! - **handoff**: mechanical activity ledger, plan state and artifact index
 //!   extraction (no LLM participation), the handoff carrier format
-//!   (`handoff_format`: one owner for render and parse) and its structured
-//!   writer (`write_handoff_tool`), plus the cross-slot anchor grammar
-//!   (`anchor`).
+//!   (`handoff_format`: one owner for render and parse), plus the cross-slot
+//!   anchor grammar (`anchor`).
 
 pub mod anchor;
 pub mod handoff;
@@ -27,7 +27,6 @@ pub mod notes;
 pub mod notes_tools;
 pub mod result_digest;
 pub mod scope;
-pub mod write_handoff_tool;
 
 pub use anchor::{Anchor, AnchorCaps, RefKind, last_handoff_call_boundary, resolve_ref};
 pub use handoff::{
@@ -46,7 +45,6 @@ pub use notes::NotesStore;
 pub use notes_tools::*;
 pub use result_digest::{DigestEntry, DigestKind, extract_result_digest};
 pub use scope::SessionScope;
-pub use write_handoff_tool::WriteHandoffTool;
 
 #[cfg(test)]
 mod description_guard {
@@ -73,10 +71,7 @@ mod description_guard {
         let tmp = TempDir::new().unwrap();
         let notes = create_notes_tools(Arc::new(NotesStore::new(tmp.path(), "test", "main")));
         let history = create_history_tools(Arc::new(HistoryStore::new(tmp.path(), "test")));
-        let handoff: Vec<Box<dyn agent_base::Tool>> = vec![Box::new(WriteHandoffTool::new(
-            Arc::new(NotesStore::new(tmp.path(), "test", "main")),
-        ))];
-        for tool in notes.into_iter().chain(history).chain(handoff) {
+        for tool in notes.into_iter().chain(history) {
             let name = tool.name();
             assert!(
                 !name.contains("thread_hints") && !name.contains("hint_history"),
@@ -94,10 +89,7 @@ mod description_guard {
         let tmp = TempDir::new().unwrap();
         let notes = create_notes_tools(Arc::new(NotesStore::new(tmp.path(), "test", "main")));
         let history = create_history_tools(Arc::new(HistoryStore::new(tmp.path(), "test")));
-        let handoff: Vec<Box<dyn agent_base::Tool>> = vec![Box::new(WriteHandoffTool::new(
-            Arc::new(NotesStore::new(tmp.path(), "test", "main")),
-        ))];
-        for tool in notes.into_iter().chain(history).chain(handoff) {
+        for tool in notes.into_iter().chain(history) {
             let d = tool.description();
             assert!(
                 d.chars().count() >= 400,

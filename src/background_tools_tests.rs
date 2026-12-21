@@ -55,6 +55,7 @@ fn done_snapshot(stdout: &str, stderr: &str) -> BackgroundTaskSnapshot {
         waiting_input: None,
         stopped_by_agent: false,
         stopped_by: None,
+        output_spill: None,
     }
 }
 
@@ -155,9 +156,9 @@ async fn task_output_over_cap_spills_full_status_json() {
 
 /// protects: D3 (tool-adjustment-design §2.3, 2026-12-05) — `wait` is a pty
 /// primitive; a non-pty background command refuses it and names the two
-/// better channels (exit notification, spill + `read_file`) instead of
-/// blocking the turn. fails_when=the refusal disappears (a blocking wait
-/// returns or is silently ignored). why_new=the cut is new.
+/// better channels (exit notification with tail, spilled full-output
+/// artifact) instead of blocking the turn. fails_when=the refusal disappears
+/// (a blocking wait returns or is silently ignored). why_new=the cut is new.
 /// seam=task_output call; no_claim=about pty tasks (wait still works there).
 #[tokio::test]
 async fn wait_is_refused_on_a_non_pty_task() {
@@ -177,7 +178,118 @@ async fn wait_is_refused_on_a_non_pty_task() {
         "the refusal must say what wait is for:\n{text:.300}"
     );
     assert!(
-        text.contains("`Read`"),
-        "the better channel must be named:\n{text:.300}"
+        text.contains("output tail"),
+        "the wake tail channel must be named:\n{text:.300}"
     );
+    assert!(
+        text.contains("spilled to a readable artifact path"),
+        "the spill artifact channel must be named:\n{text:.300}"
+    );
+}
+
+// ── Task aggregate (action = output | input | cancel) ──
+
+#[test]
+fn task_schema_merges_actions_and_fields() {
+    let (reg, _token) = setup(4);
+    let tool = TaskTool::new(reg);
+    assert_eq!(Tool::name(&tool), "Task");
+    let schema = Tool::schema(&tool);
+    assert_eq!(schema["required"], serde_json::json!(["action", "task_id"]));
+    assert_eq!(
+        schema["properties"]["action"]["enum"],
+        serde_json::json!(["output", "input", "cancel"])
+    );
+    let props = schema["properties"].as_object().unwrap();
+    for field in ["task_id", "wait", "timeout_ms", "text", "key"] {
+        assert!(props.contains_key(field), "schema must carry `{field}`");
+    }
+}
+
+#[tokio::test]
+async fn task_missing_and_unknown_action_are_teaching_errors() {
+    let (reg, _token) = setup(4);
+    let tool = TaskTool::new(reg);
+    let ctx = ToolContext::for_test();
+    let err = tool.call(&serde_json::json!({}), &ctx).await.unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("action"), "{msg}");
+    for a in ["output", "input", "cancel"] {
+        assert!(msg.contains(a), "error must name {a}: {msg}");
+    }
+    let err = tool
+        .call(&serde_json::json!({"action": "list"}), &ctx)
+        .await
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(msg.contains("list"), "{msg}");
+    assert!(msg.contains("output") && msg.contains("cancel"), "{msg}");
+}
+
+#[tokio::test]
+async fn task_cancel_requires_purpose_and_still_cancels() {
+    let (reg, token) = setup(4);
+    let id = reg.register("sleep 99", None, token, None, 0).unwrap();
+    let tool = TaskTool::new(Arc::clone(&reg));
+    let ctx = ToolContext::for_test();
+
+    let err = tool
+        .call(
+            &serde_json::json!({"action": "cancel", "task_id": id}),
+            &ctx,
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("purpose"), "{err}");
+    let snap = reg.snapshot(&id).unwrap();
+    assert!(
+        matches!(snap.status, BackgroundTaskStatus::Running),
+        "missing purpose must not cancel: {:?}",
+        snap.status
+    );
+
+    let out = tool
+        .call(
+            &serde_json::json!({
+                "action": "cancel",
+                "task_id": id,
+                "purpose": "test cleanup"
+            }),
+            &ctx,
+        )
+        .await
+        .unwrap();
+    assert!(content_text(&out).contains("cancelled"), "{out:?}");
+}
+
+#[tokio::test]
+async fn task_output_action_dispatches_to_the_output_tool() {
+    let (reg, token) = setup(4);
+    let id = reg.register("sleep 99", None, token, None, 0).unwrap();
+    let tool = TaskTool::new(reg);
+    let out = tool
+        .call(
+            &serde_json::json!({"action": "output", "task_id": id}),
+            &ToolContext::for_test(),
+        )
+        .await
+        .unwrap();
+    let text = content_text(&out);
+    assert!(text.contains("running"), "{text}");
+}
+
+#[tokio::test]
+async fn task_input_requires_one_of_text_or_key() {
+    let (reg, token) = setup(4);
+    let id = reg.register("sleep 99", None, token, None, 0).unwrap();
+    let tool = TaskTool::new(reg);
+    let out = tool
+        .call(
+            &serde_json::json!({"action": "input", "task_id": id}),
+            &ToolContext::for_test(),
+        )
+        .await
+        .unwrap();
+    let text = content_text(&out);
+    assert!(text.contains("text") && text.contains("key"), "{text}");
 }
