@@ -178,7 +178,7 @@ fn add_file_returns_write() {
         outcomes,
         vec![Outcome::Write {
             path: "notes/new.txt".into(),
-            content: "abc\ndef".into()
+            content: "abc\ndef\n".into()
         }]
     );
 }

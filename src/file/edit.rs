@@ -6,6 +6,10 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::edit_io::{
+    apply_existing_conventions, atomic_write, detect_line_ending, is_uniform_eol,
+    normalize_line_endings,
+};
 use super::resolve_path;
 
 /// Content cap for `mode="write"` (~1 MB): refused outright, never truncated.
@@ -318,23 +322,18 @@ impl Tool for EditTool {
             }
         }
 
-        // Normalize line endings to match original
-        let modified = normalize_line_endings(&modified, line_ending);
+        // Normalize line endings to match the original — only when the
+        // original is uniform; a mixed-ending file keeps its own bytes.
+        let modified = if is_uniform_eol(&original) {
+            normalize_line_endings(&modified, line_ending)
+        } else {
+            modified
+        };
 
-        // Atomic write: write to temp file then rename
-        let temp_path = temp_path_for(&file_path)?;
-        if let Err(e) = std::fs::write(&temp_path, &modified) {
-            let _ = std::fs::remove_file(&temp_path);
+        // Atomic write (temp file + rename, permissions preserved)
+        if let Err(e) = atomic_write(&file_path, modified.as_bytes()) {
             return Ok(vec![Content::text(format!(
                 "[Error]: Failed to write file: {}",
-                e
-            ))]);
-        }
-
-        if let Err(e) = std::fs::rename(&temp_path, &file_path) {
-            let _ = std::fs::remove_file(&temp_path);
-            return Ok(vec![Content::text(format!(
-                "[Error]: Failed to save file (rename): {}",
                 e
             ))]);
         }
@@ -393,18 +392,24 @@ impl EditTool {
             ))]);
         }
         let existed = file_path.exists();
-        let temp_path = temp_path_for(&file_path)?;
-        if let Err(e) = std::fs::write(&temp_path, content) {
-            let _ = std::fs::remove_file(&temp_path);
+        // Preserve the existing file's conventions on rewrite: UTF-8 BOM,
+        // CRLF line endings, and the trailing newline (a checkstyle/format
+        // gate rejects a missing EOF newline the model simply forgot).
+        let content = if existed {
+            apply_existing_conventions(&file_path, std::borrow::Cow::Borrowed(content))
+        } else {
+            std::borrow::Cow::Borrowed(content)
+        };
+        if content.len() > MAX_FILE_SIZE {
             return Ok(vec![Content::text(format!(
-                "[Error]: Failed to write file: {}",
-                e
+                "[Error]: Content size ({} bytes) exceeds the maximum allowed size ({} bytes / ~1 MB).",
+                content.len(),
+                MAX_FILE_SIZE
             ))]);
         }
-        if let Err(e) = std::fs::rename(&temp_path, &file_path) {
-            let _ = std::fs::remove_file(&temp_path);
+        if let Err(e) = atomic_write(&file_path, content.as_bytes()) {
             return Ok(vec![Content::text(format!(
-                "[Error]: Failed to save file (rename): {}",
+                "[Error]: Failed to write file: {}",
                 e
             ))]);
         }
@@ -454,6 +459,29 @@ impl EditTool {
         };
         let (mut written, mut deleted, mut moved) = (0usize, 0usize, 0usize);
         let mut touched: Vec<PathBuf> = Vec::new();
+        // Validate every path and the size cap before mutating disk: a
+        // rejected path or oversized write must not leave earlier files of
+        // the same patch half-applied.
+        for oc in &outcomes {
+            let paths: Vec<&String> = match oc {
+                crate::file::v4a::Outcome::Write { path, content } => {
+                    if content.len() > MAX_FILE_SIZE {
+                        return Ok(vec![Content::text(format!(
+                            "[Error]: {} exceeds the {} bytes / ~1 MB cap.",
+                            path, MAX_FILE_SIZE
+                        ))]);
+                    }
+                    vec![path]
+                }
+                crate::file::v4a::Outcome::Delete { path } => vec![path],
+                crate::file::v4a::Outcome::Move { from, to } => vec![from, to],
+            };
+            for p in paths {
+                if let Err(e) = resolve_path(&self.workspace_root, p, self.confined) {
+                    return Ok(error_output(&format!("Path error: {}", e), p));
+                }
+            }
+        }
         for oc in &outcomes {
             match oc {
                 crate::file::v4a::Outcome::Write { path, content } => {
@@ -471,13 +499,7 @@ impl EditTool {
                             e
                         ))]);
                     }
-                    if content.len() > MAX_FILE_SIZE {
-                        return Ok(vec![Content::text(format!(
-                            "[Error]: {} exceeds the {} bytes / ~1 MB cap.",
-                            path, MAX_FILE_SIZE
-                        ))]);
-                    }
-                    if let Err(e) = std::fs::write(&fp, content) {
+                    if let Err(e) = atomic_write(&fp, content.as_bytes()) {
                         return Ok(vec![Content::text(format!(
                             "[Error]: Failed to write {}: {}",
                             path, e
@@ -558,40 +580,6 @@ impl EditTool {
 
 fn error_output(message: &str, _path: &str) -> Vec<Content> {
     vec![Content::text(format!("[Error]: {}", message))]
-}
-
-/// Detect the dominant line ending style in the content.
-/// Returns `"\r\n"` if any CRLF is found, otherwise `"\n"`.
-fn detect_line_ending(content: &str) -> &'static str {
-    if content.contains("\r\n") {
-        "\r\n"
-    } else {
-        "\n"
-    }
-}
-
-/// Normalize all line endings in `content` to the given `line_ending`.
-fn normalize_line_endings(content: &str, line_ending: &str) -> String {
-    // Replace all CRLF with LF first, then optionally back to CRLF
-    let normalized = content.replace("\r\n", "\n");
-    if line_ending == "\r\n" {
-        normalized.replace('\n', "\r\n")
-    } else {
-        normalized
-    }
-}
-
-/// Generate a temp file path next to the target file.
-fn temp_path_for(file_path: &std::path::Path) -> AgentResult<PathBuf> {
-    let parent = file_path
-        .parent()
-        .unwrap_or_else(|| std::path::Path::new("."));
-    let file_name = file_path
-        .file_name()
-        .unwrap_or_else(|| std::ffi::OsStr::new("tmp"));
-    let mut temp_name = file_name.to_os_string();
-    temp_name.push(".phi-tmp");
-    Ok(parent.join(temp_name))
 }
 
 /// Check that no two edits overlap in the original content.

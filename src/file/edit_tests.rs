@@ -799,6 +799,94 @@ async fn write_mode_creates_and_rewrites() {
     );
 }
 
+/// A whole-file rewrite must keep the existing file's trailing-newline
+/// convention: checkstyle/format gates reject a missing EOF newline.
+#[tokio::test]
+async fn write_mode_preserves_existing_trailing_newline() {
+    let (dir, tool) = setup_temp_workspace();
+
+    std::fs::write(dir.path().join("lf.txt"), "old\ncontent\n").unwrap();
+    tool.call(
+        &json!({"purpose": "test", "path": "lf.txt",
+                  "mode": "write", "content": "new content"}),
+        &dummy_ctx(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("lf.txt")).unwrap(),
+        "new content\n"
+    );
+
+    std::fs::write(dir.path().join("crlf.txt"), "old\r\ncontent\r\n").unwrap();
+    tool.call(
+        &json!({"purpose": "test", "path": "crlf.txt",
+                  "mode": "write", "content": "new content"}),
+        &dummy_ctx(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("crlf.txt")).unwrap(),
+        "new content\r\n"
+    );
+
+    // Content that already ends with a newline is untouched.
+    std::fs::write(dir.path().join("kept.txt"), "old\n").unwrap();
+    tool.call(
+        &json!({"purpose": "test", "path": "kept.txt",
+                  "mode": "write", "content": "new content\n"}),
+        &dummy_ctx(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("kept.txt")).unwrap(),
+        "new content\n"
+    );
+
+    // An existing file without a trailing newline stays without one.
+    std::fs::write(dir.path().join("none.txt"), "old").unwrap();
+    tool.call(
+        &json!({"purpose": "test", "path": "none.txt",
+                  "mode": "write", "content": "new content"}),
+        &dummy_ctx(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("none.txt")).unwrap(),
+        "new content"
+    );
+
+    // New files are written verbatim.
+    tool.call(
+        &json!({"purpose": "test", "path": "fresh.txt",
+                  "mode": "write", "content": "fresh"}),
+        &dummy_ctx(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("fresh.txt")).unwrap(),
+        "fresh"
+    );
+
+    // Empty content stays empty even when replacing a newline-terminated file.
+    std::fs::write(dir.path().join("empty.txt"), "old\n").unwrap();
+    tool.call(
+        &json!({"purpose": "test", "path": "empty.txt",
+                  "mode": "write", "content": ""}),
+        &dummy_ctx(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("empty.txt")).unwrap(),
+        ""
+    );
+}
+
 #[tokio::test]
 async fn write_mode_refuses_oversized_and_directories() {
     let (dir, tool) = setup_temp_workspace();
@@ -871,7 +959,7 @@ async fn patch_mode_writes_deletes_moves() {
     );
     assert_eq!(
         std::fs::read_to_string(dir.path().join("c.txt")).unwrap(),
-        "brand"
+        "brand\n"
     );
     assert!(!dir.path().join("gone.txt").exists());
     assert!(!dir.path().join("b.txt").exists());

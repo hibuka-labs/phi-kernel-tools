@@ -11,6 +11,7 @@
 //! default — consumers that rely on the approval-layer contract are unchanged.
 
 mod edit;
+mod edit_io;
 mod list_files;
 mod read;
 mod url_fetch;

@@ -437,9 +437,13 @@ where
                     .filter(|l| l.prefix == '+')
                     .map(|l| l.content.clone())
                     .collect();
+                let mut content = lines.join("\n");
+                if !content.is_empty() && !content.ends_with('\n') {
+                    content.push('\n');
+                }
                 outcomes.push(Outcome::Write {
                     path: op.path.clone(),
-                    content: lines.join("\n"),
+                    content,
                 });
             }
             OpKind::Delete => outcomes.push(Outcome::Delete {
