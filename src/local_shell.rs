@@ -695,7 +695,7 @@ const PARTIAL_FLUSH_MS: u64 = 150;
 
 /// Stream a child pipe's chunks into `tx`, tagged `is_stderr`, until EOF.
 /// The third field is `complete_line`: the receiver joins complete lines with
-/// '\n' exactly like [`forward_lines`], and concatenates flushed partials bare
+/// '\n' exactly like `forward_lines`, and concatenates flushed partials bare
 /// (a flushed partial and its later remainder are one logical line).
 ///
 /// Cancellation-safe: `read_until` leaves whatever it consumed in `buf`, so a
