@@ -7,7 +7,8 @@ fuzz_target!(|data: &str| {
     if let Some(idx) = data.find('\0') {
         let haystack = &data[..idx];
         let needle = &data[idx + 1..];
-        let positions = phi_kernel_tools::file::fuzz::edit_file::find_all_positions(haystack, needle);
+        let positions =
+            phi_kernel_tools::file::fuzz::edit::find_all_positions(haystack, needle);
 
         // Verify invariants
         for (i, &pos) in positions.iter().enumerate() {

@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use phi_kernel_tools::file::fuzz::edit_file::{find_all_positions, find_and_replace, normalize_line_endings};
+use phi_kernel_tools::file::fuzz::edit::{find_all_positions, find_and_replace, normalize_line_endings};
 
 fuzz_target!(|data: &[u8]| {
     if data.len() > 2048 {
