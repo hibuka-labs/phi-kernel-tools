@@ -37,6 +37,12 @@ pub struct ScreenBuffer {
 struct ScreenState {
     text: String,
     last_write: Instant,
+    /// Absolute byte offset of `text`'s first byte. The buffer is bounded and
+    /// trims from the front, so this is how a caller keeps an offset stable
+    /// across trims (see [`ScreenBuffer::read_since`]).
+    base: usize,
+    /// Absolute byte offset just past the last byte ever pushed.
+    end: usize,
 }
 
 impl ScreenBuffer {
@@ -46,6 +52,8 @@ impl ScreenBuffer {
             inner: Mutex::new(ScreenState {
                 text: String::new(),
                 last_write: Instant::now(),
+                base: 0,
+                end: 0,
             }),
             watch,
         }
@@ -59,12 +67,14 @@ impl ScreenBuffer {
             let mut st = self.inner.lock().unwrap();
             st.text.push_str(chunk);
             st.last_write = Instant::now();
+            st.end += chunk.len();
             if st.text.len() > SCREEN_TAIL_LIMIT {
                 let mut cut = st.text.len() - SCREEN_TAIL_LIMIT;
                 while cut < st.text.len() && !st.text.is_char_boundary(cut) {
                     cut += 1;
                 }
                 st.text.drain(..cut);
+                st.base += cut;
             }
         }
         self.watch.send_modify(|seq| *seq += 1);
@@ -81,6 +91,34 @@ impl ScreenBuffer {
             .into_iter()
             .rev()
             .collect()
+    }
+
+    /// The text that arrived at or after the absolute offset `since`, cut to
+    /// its last `max_chars` characters. Also returns the absolute offset of
+    /// the returned text's first byte and the absolute offset just past the
+    /// screen's last byte.
+    ///
+    /// This is what lets a watcher say "only text that arrived after X": a
+    /// prompt that was already on screen has been answered (the answer's own
+    /// output never erases the question), and re-detecting it would report
+    /// the same question twice. A cursor older than what the bounded buffer
+    /// retains clamps to the retained front.
+    pub fn read_since(&self, since: usize, max_chars: usize) -> (String, usize, usize) {
+        let st = self.inner.lock().unwrap();
+        let end = st.end;
+        let from = since.clamp(st.base, st.end);
+        let tail = &st.text[(from - st.base)..];
+        let count = tail.chars().count();
+        if count > max_chars {
+            let byte_drop: usize = tail
+                .chars()
+                .take(count - max_chars)
+                .map(char::len_utf8)
+                .sum();
+            (tail[byte_drop..].to_string(), from + byte_drop, end)
+        } else {
+            (tail.to_string(), from, end)
+        }
     }
 
     /// When output last arrived (the quiet half of prompt detection).

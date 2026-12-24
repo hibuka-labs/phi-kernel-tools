@@ -176,3 +176,53 @@ async fn wait_returns_early_on_prompt_and_input_releases_it() {
         "answer reached the program: {screen}"
     );
 }
+
+/// A prompt that completes on answer and then lingers before exiting — wide
+/// enough for a re-arm of the quiet window to be observed if it happened.
+const FIXTURE_ASK_LINGER: &str = r#"printf 'Continue? [Y/n] '; read ans; echo got:$ans; sleep 1"#;
+
+/// protects: an answered prompt stays answered — after `TaskInput`'s clear,
+///   the supervisor must not re-detect the old prompt (its bytes never leave
+///   the screen) and re-arm the waiting marker.
+/// fails_when: the waiting marker comes back after the answer, so a second
+///   `TaskOutput(wait: true)` early-returns `[waiting for input]` instead of
+///   waiting for the terminal report (the Windows `pty_e2e_test` panic), or
+///   the notice fires twice for one question.
+/// no_claim: the answer policy tiers (task_input's own tests).
+#[tokio::test]
+async fn answered_prompt_is_not_reported_again() {
+    let (registry, id, session, log) = spawn_supervised(FIXTURE_ASK_LINGER, 10_000, 200);
+
+    let first = registry
+        .wait_input_or_terminal(&id, Duration::from_secs(5))
+        .await
+        .expect("snapshot");
+    assert!(
+        first.waiting_input.is_some(),
+        "the unanswered prompt must be reported"
+    );
+
+    // Answer exactly like `TaskInput`: deliver the bytes, clear the marker.
+    session.send_text("y\n").await.expect("send");
+    registry.clear_waiting_input(&id);
+
+    // The task is still alive for ~1s: the next wait must run to the terminal
+    // state, never early-return on a re-detected prompt.
+    let done = registry
+        .wait_input_or_terminal(&id, Duration::from_secs(5))
+        .await
+        .expect("terminal snapshot");
+    assert!(
+        done.waiting_input.is_none(),
+        "answered prompt re-reported: {:?}",
+        done.waiting_input
+    );
+    assert_eq!(done.status, BackgroundTaskStatus::Done);
+    assert_eq!(done.exit_code, Some(0));
+    assert_eq!(
+        log.lock().unwrap().len(),
+        1,
+        "exactly one notice per question: {:?}",
+        log.lock().unwrap()
+    );
+}

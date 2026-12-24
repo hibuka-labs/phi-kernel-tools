@@ -349,3 +349,24 @@ fn output_tail_char_boundary() {
     let tail = output_tail("abcdef", "", 3);
     assert_eq!(tail, "def");
 }
+
+/// protects: position-aware live matching — the window carries the absolute
+///   offset a watcher resumes from, and a prompt behind that offset is not
+///   matched again.
+/// fails_when: `resume_at` is not the caller's end offset, ANSI is not
+///   stripped, or a window carrying only the answer's output matches.
+/// no_claim: the supervisor loop that tracks the offset (pty_task tests).
+#[test]
+fn live_prompt_window_carries_resume_offset() {
+    let hit = match_live_prompt("Continue? \x1b[1m[Y/n]\x1b[0m ", 42).unwrap();
+    assert_eq!(hit.class.kind, PromptKind::Confirm);
+    assert_eq!(hit.resume_at, 42);
+    assert!(match_live_prompt("y\r\ngot:y", 99).is_none());
+
+    // The answered prompt stays on the screen, but the watcher resumes after
+    // it: only the new window is searched.
+    let screen = "Continue? [Y/n] y\r\ngot:y";
+    let boundary = "Continue? [Y/n] ".len();
+    assert!(match_live_prompt(&screen[..boundary], boundary).is_some());
+    assert!(match_live_prompt(&screen[boundary..], screen.len()).is_none());
+}

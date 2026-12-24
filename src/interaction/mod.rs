@@ -120,6 +120,34 @@ pub fn match_prompt(ansi_stripped_tail: &str) -> Option<PromptClass> {
     None
 }
 
+/// A prompt matched over a window of a live output stream, with the absolute
+/// stream offset just past that window.
+///
+/// A live terminal screen keeps everything it ever printed — an answered
+/// prompt is never erased. Callers that report a prompt must therefore resume
+/// scanning at `resume_at`, not at the start of the tail: re-matching the
+/// answered prompt would report the same question a second time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LivePromptMatch {
+    pub class: PromptClass,
+    /// Absolute byte offset just past the window that was searched.
+    pub resume_at: usize,
+}
+
+/// Position-aware prompt matching for a live output stream.
+///
+/// `raw_window` is the raw (ANSI-carrying) text between the caller's previous
+/// offset and `end` — `end` being the absolute byte offset just past it.
+/// ANSI is stripped here; the vocabulary runs over the whole window. The
+/// caller searches only content after the last reported `resume_at`.
+pub fn match_live_prompt(raw_window: &str, end: usize) -> Option<LivePromptMatch> {
+    let stripped = strip_ansi(raw_window);
+    match_prompt(&stripped).map(|class| LivePromptMatch {
+        class,
+        resume_at: end,
+    })
+}
+
 /// Last `max_chars` characters of `stdout` + `stderr` (stderr appended after
 /// stdout; the interleaving order is not preserved). Char-boundary safe.
 pub fn output_tail(stdout: &str, stderr: &str, max_chars: usize) -> String {

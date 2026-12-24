@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 use crate::background_shell::{BackgroundTaskRegistry, BackgroundTaskStatus};
-use crate::interaction::{PromptClass, TAIL_CHARS, WaitingPrompt, match_prompt, strip_ansi};
+use crate::interaction::{PromptClass, TAIL_CHARS, WaitingPrompt, match_live_prompt, strip_ansi};
 use crate::term_session::LocalPty;
 
 /// Where a detection notice goes (TUI visibility). The product's build wires
@@ -48,9 +48,19 @@ pub(crate) async fn run_pty_background_task(
     let mut exit_poll = tokio::time::interval(Duration::from_millis(EXIT_POLL_MS));
     exit_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    // Detection state: the last matched class/tail and when its quiet window
-    // elapses. A change event re-arms the deadline (output is not quiet).
-    let mut armed: Option<(PromptClass, String, Instant)> = None;
+    // Absolute screen offset just past the last prompt we reported. A screen
+    // never erases an answered prompt, so detection only scans after this.
+    let mut reported_to: usize = 0;
+    // Detection state: the last matched class/tail, when its quiet window
+    // elapses, and the screen offset just past the matched window. A change
+    // event re-arms the deadline (output is not quiet).
+    //
+    // Seed it from what is already on screen: the child can print its prompt
+    // before this task is polled, and `subscribe()` marks that version as
+    // seen — without this first look the wakeup would be lost and the task
+    // would never be detected.
+    let mut armed: Option<(PromptClass, String, Instant, usize)> =
+        evaluate_tail(&screen, prompt_quiet_ms, reported_to);
     // Whether the registry currently holds the waiting-input marker.
     let mut waiting_set = false;
 
@@ -67,15 +77,28 @@ pub(crate) async fn run_pty_background_task(
                     registry.clear_waiting_input(task_id);
                     waiting_set = false;
                 }
-                armed = evaluate_tail(&screen, prompt_quiet_ms);
+                armed = evaluate_tail(&screen, prompt_quiet_ms, reported_to);
             }
             _ = tokio::time::sleep_until(
                 tokio::time::Instant::from_std(
-                    armed.as_ref().map(|(_, _, deadline)| *deadline)
+                    armed.as_ref().map(|(_, _, deadline, _)| *deadline)
                         .unwrap_or_else(|| Instant::now() + Duration::from_secs(3600))
                 )
             ), if armed.is_some() => {
-                let (class, tail, _) = armed.take().expect("armed deadline implies a state");
+                let (class, tail, _, resume_at) =
+                    armed.take().expect("armed deadline implies a state");
+                // The quiet window can elapse after the child already exited
+                // (the exit poll ticks on its own cadence). Reporting a
+                // waiting-for-input block for a finished task is wrong: the
+                // answerer would send bytes to a dead session, and the
+                // terminal report would never arrive. Settle the exit first.
+                if let Some(code) = session.try_wait_exit() {
+                    registry.finish(task_id, Some(code), crate::background_shell::killed_like_code(Some(code)));
+                    return;
+                }
+                // Resume after this prompt: it is answered from here on, and
+                // its bytes stay on the screen forever.
+                reported_to = resume_at;
                 registry.set_waiting_input(
                     task_id,
                     WaitingPrompt { class, tail: tail.clone() },
@@ -85,6 +108,9 @@ pub(crate) async fn run_pty_background_task(
             }
             _ = exit_poll.tick() => {
                 if let Some(code) = session.try_wait_exit() {
+                    // A finished task is not waiting for input: drop the
+                    // marker so the terminal report is what the caller sees.
+                    registry.clear_waiting_input(task_id);
                     registry.finish(task_id, Some(code), crate::background_shell::killed_like_code(Some(code)));
                     return;
                 }
@@ -105,16 +131,29 @@ pub(crate) async fn run_pty_background_task(
     }
 }
 
-/// Re-evaluate the screen tail: if it matches a prompt, arm the quiet window
-/// (deadline = last output + `prompt_quiet_ms`); otherwise nothing is armed.
+/// Re-evaluate the screen: if the text that arrived at or after `since`
+/// matches a prompt, arm the quiet window (deadline = last output +
+/// `prompt_quiet_ms`); otherwise nothing is armed.
+///
+/// The search starts at `since` — the absolute screen offset just past the
+/// last reported prompt (see [`crate::term_session::ScreenBuffer::read_since`])
+/// — so an already answered prompt, whose bytes stay on the screen, cannot be
+/// reported a second time when the answer's own output lands.
 fn evaluate_tail(
     screen: &crate::term_session::ScreenBuffer,
     prompt_quiet_ms: u64,
-) -> Option<(PromptClass, String, Instant)> {
+    since: usize,
+) -> Option<(PromptClass, String, Instant, usize)> {
+    let (window, _, end) = screen.read_since(since, TAIL_CHARS);
+    if window.is_empty() {
+        return None;
+    }
+    let hit = match_live_prompt(&window, end)?;
+    // The waiting block echoes the screen tail, not just the new window: the
+    // model needs the surrounding context to answer.
     let tail = strip_ansi(&screen.read_tail(TAIL_CHARS));
-    let class = match_prompt(&tail)?;
     let deadline = screen.last_write() + Duration::from_millis(prompt_quiet_ms);
-    Some((class, tail, deadline))
+    Some((hit.class, tail, deadline, hit.resume_at))
 }
 
 #[cfg(test)]

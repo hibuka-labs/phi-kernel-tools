@@ -105,3 +105,49 @@ fn screen_tail_bounds_cjk_safely() {
         "cap should retain a full tail"
     );
 }
+
+/// protects: the screen buffer's absolute offsets — a watcher resumes after
+///   the offset it last reported, and old offsets stay absolute across front
+///   trims.
+/// fails_when: `read_since` returns text from before the cursor, reports
+///   offsets that do not line up with the returned text, or panics on a
+///   cursor the buffer has already trimmed away.
+/// no_claim: the prompt matcher itself (interaction tests).
+#[test]
+fn screen_offsets_track_absolute_positions() {
+    let buf = ScreenBuffer::new();
+    let prompt = "Continue? [Y/n] ";
+    buf.push_chunk(prompt);
+    let (text, start, end) = buf.read_since(0, 300);
+    assert_eq!(text, prompt);
+    assert_eq!(start, 0);
+    assert_eq!(end, prompt.len());
+
+    // After reporting at `end`, only new output is visible.
+    buf.push_chunk("y\r\ngot:y");
+    let (text, start, end2) = buf.read_since(end, 300);
+    assert_eq!(text, "y\r\ngot:y");
+    assert_eq!(start, end);
+    assert_eq!(end2, end + "y\r\ngot:y".len());
+    // The old prompt is not in the new window.
+    assert!(!text.contains("Continue?"));
+
+    // Offsets stay absolute across front trims; a cursor older than the
+    // retained buffer clamps to the retained front.
+    let big = "x".repeat(SCREEN_TAIL_LIMIT + 100);
+    buf.push_chunk(&big);
+    let (all, start, end) = buf.read_since(0, usize::MAX);
+    assert!(
+        all.len() <= SCREEN_TAIL_LIMIT,
+        "window grew to {}",
+        all.len()
+    );
+    assert!(start > 0, "front must have been trimmed");
+    assert_eq!(start + all.len(), end);
+
+    // A window cut to max_chars reports where its first byte really is.
+    let (cut, cut_start, cut_end) = buf.read_since(0, 10);
+    assert_eq!(cut_start + cut.len(), cut_end);
+    assert_eq!(cut_end, end);
+    assert_eq!(cut, all[all.len() - cut.len()..]);
+}
