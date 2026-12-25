@@ -157,3 +157,119 @@ async fn patch_validates_all_paths_before_writing() {
         "patch wrote an earlier file before rejecting a later path"
     );
 }
+
+/// protects: an overwrite (mode=write over an existing file) reports
+/// `write_mode: "overwrite"` and the OLD bytes as detail metadata, so the
+/// TUI can swap its staged content preview for a real old→new diff
+/// (`settle_tool_call` in phi-agent-tui). fails_when: the detail is missing
+/// and the diff swap never fires (2026-12-25: call_write went silent after
+/// write_file folded into Edit).
+#[tokio::test]
+async fn write_overwrite_reports_old_content_for_the_diff_swap() {
+    let (dir, tool) = workspace();
+    let path = dir.path().join("x.rs");
+    std::fs::write(&path, "old line\n").unwrap();
+
+    let out = tool
+        .call(
+            &json!({
+                "purpose": "rewrite", "path": "x.rs", "mode": "write",
+                "content": "new line\n"
+            }),
+            &agent_base::ToolContext::for_test(),
+        )
+        .await
+        .unwrap();
+    let details =
+        agent_base::tool::content_details(&out).expect("an overwrite reports detail metadata");
+    assert_eq!(
+        details.get("write_mode").and_then(|v| v.as_str()),
+        Some("overwrite")
+    );
+    assert_eq!(
+        details.get("old_content").and_then(|v| v.as_str()),
+        Some("old line\n"),
+        "the old bytes are what the diff swap consumes"
+    );
+    assert_eq!(details.get("path").and_then(|v| v.as_str()), Some("x.rs"));
+}
+
+/// protects: a create reports nothing — there is no old content to diff
+/// against, and the folded content preview is the whole evidence.
+/// fails_when: a create grows phantom overwrite metadata.
+#[tokio::test]
+async fn write_create_reports_no_overwrite_metadata() {
+    let (_dir, tool) = workspace();
+    let out = tool
+        .call(
+            &json!({
+                "purpose": "add", "path": "fresh.rs", "mode": "write",
+                "content": "brand new\n"
+            }),
+            &agent_base::ToolContext::for_test(),
+        )
+        .await
+        .unwrap();
+    assert!(agent_base::tool::content_details(&out).is_none());
+}
+
+/// protects: a replace reports the full old AND new bytes alongside
+/// `edit_lines`, so the UI can swap its snippet diff for a real file diff
+/// (context rows + true old/new line numbers — CC's presentation).
+/// fails_when: the contents are missing and the UI stays stuck with
+/// snippet-local hunks.
+#[tokio::test]
+async fn replace_reports_full_contents_for_the_context_diff() {
+    let (dir, tool) = workspace();
+    let path = dir.path().join("x.py");
+    std::fs::write(&path, "a\nb\nc\nd\ne\n").unwrap();
+
+    let out = tool
+        .call(
+            &json!({
+                "purpose": "p", "path": "x.py", "mode": "replace",
+                "old_string": "c", "new_string": "C\nC2"
+            }),
+            &agent_base::ToolContext::for_test(),
+        )
+        .await
+        .unwrap();
+    let details = agent_base::tool::content_details(&out).expect("detail metadata");
+    assert_eq!(
+        details.get("old_content").and_then(|v| v.as_str()),
+        Some("a\nb\nc\nd\ne\n")
+    );
+    assert_eq!(
+        details.get("new_content").and_then(|v| v.as_str()),
+        Some("a\nb\nC\nC2\nd\ne\n")
+    );
+    // The old key stays: older consumers renumber snippet hunks with it.
+    assert!(details.get("edit_lines").is_some());
+}
+
+/// protects: the size guard's negative half — oversized files omit the
+/// contents (the snippet diff fallback stands) instead of ballooning the
+/// event. fails_when: a huge file ships 2× its bytes through the detail
+/// channel.
+#[tokio::test]
+async fn replace_omits_contents_above_the_guard() {
+    let (dir, tool) = workspace();
+    let path = dir.path().join("big.txt");
+    let big = "x\n".repeat(150_000); // 300 KB — above the per-side guard
+    std::fs::write(&path, &big).unwrap();
+
+    let out = tool
+        .call(
+            &json!({
+                "purpose": "p", "path": "big.txt", "mode": "replace",
+                "old_string": "x", "new_string": "y", "replace_all": true
+            }),
+            &agent_base::ToolContext::for_test(),
+        )
+        .await
+        .unwrap();
+    let details = agent_base::tool::content_details(&out).expect("detail metadata");
+    assert!(details.get("old_content").is_none());
+    assert!(details.get("new_content").is_none());
+    assert!(details.get("edit_lines").is_some());
+}

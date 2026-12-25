@@ -15,6 +15,11 @@ use super::resolve_path;
 /// Content cap for `mode="write"` (~1 MB): refused outright, never truncated.
 const MAX_FILE_SIZE: usize = 1024 * 1024;
 
+/// Per-side cap for the replace diff-context detail (`old_content`/
+/// `new_content`): past it the contents are omitted and the UI keeps its
+/// snippet diff. 256 KB keeps the UI-channel event well clear of bloat.
+const MAX_DIFF_CONTEXT_BYTES: usize = 256 * 1024;
+
 /// Post-edit observer injected by the consumer (phimint wires the
 /// code-intel/LSP side). It runs once per successfully written file.
 ///
@@ -344,12 +349,21 @@ impl Tool for EditTool {
             "Edit"
         );
 
+        // The full old/new bytes ride the detail (UI-only channel, the LLM
+        // never sees it) so the UI can swap its snippet diff for a real file
+        // diff — context rows and true old/new line numbers. Size-guarded:
+        // past the guard the snippet diff stands alone.
+        let mut detail = serde_json::json!({ "edit_lines": edit_lines });
+        if original.len() <= MAX_DIFF_CONTEXT_BYTES && modified.len() <= MAX_DIFF_CONTEXT_BYTES {
+            detail["old_content"] = serde_json::json!(original);
+            detail["new_content"] = serde_json::json!(modified);
+        }
         let mut out = vec![
             Content::text(format!(
                 "Successfully applied {} edit(s) to {}.",
                 applied, path_str
             )),
-            Content::detail(serde_json::json!({ "edit_lines": edit_lines })),
+            Content::detail(detail),
         ];
         if let Some(line) = self.diagnostics_line(&file_path) {
             out.insert(1, Content::text(line));
@@ -392,6 +406,17 @@ impl EditTool {
             ))]);
         }
         let existed = file_path.exists();
+        // Keep the old bytes: an overwrite is a transformation, and the UI
+        // swaps its staged content preview for a real old→new diff only when
+        // it gets what changed (`write_mode`/`old_content` detail contract —
+        // phi-agent-tui `settle_tool_call`).
+        let old_content = if existed {
+            std::fs::read(&file_path)
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         // Preserve the existing file's conventions on rewrite: UTF-8 BOM,
         // CRLF line endings, and the trailing newline (a checkstyle/format
         // gate rejects a missing EOF newline the model simply forgot).
@@ -420,6 +445,13 @@ impl EditTool {
             path_str,
             content.lines().count()
         ))];
+        if existed {
+            out.push(Content::detail(serde_json::json!({
+                "write_mode": "overwrite",
+                "old_content": old_content,
+                "path": path_str,
+            })));
+        }
         if let Some(line) = self.diagnostics_line(&file_path) {
             out.push(Content::text(line));
         }
