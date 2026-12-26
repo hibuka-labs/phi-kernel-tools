@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-26
+
+### Added
+
+- **A file replace reports its old and new contents.** The UI-only detail
+  channel (never sent to the LLM) carries both documents — guarded at 256 KB
+  per side — so the UI can swap its snippet diff for a real file diff: grey
+  context rows and true old/new line numbers. `edit_lines` stays for
+  snippet-path consumers, and overwrites keep the write-mode contract.
+
+### Changed
+
+- **Breaking (dependency):** `agent-works` requirement bumped from 0.17.2 to
+  0.18.0, so the guard's graceful-stop turn and its final-warning turn are
+  visible to this crate.
+
 ## [0.17.2] - 2026-12-13
 
 ### Added
